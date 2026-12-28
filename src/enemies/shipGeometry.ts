@@ -5,8 +5,6 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clamp, lerp, RNG, smoothstep, TAU } from '../core/math';
-import { dress, hoist, lancet } from './gothic';
-import { box, surface, tint, tintCells } from './shapes';
 import type { ShipClass } from './shipClasses';
 
 /** Analytic hull form, local space: +Z bow, +Y up, origin amidships at the design waterline. */
@@ -79,30 +77,70 @@ export interface Clutter {
   h: number;
 }
 
+type Shade = (x: number, y: number, z: number) => Color;
+
 const flatColor = (hex: number): Color => new Color(hex);
 
-const cache = new Map<string, ShipParts>();
-
-/** `grim` ships carry everything the class has to frighten people with. */
-export function shipParts(c: ShipClass, grim = false): ShipParts {
-  const key = c.id + (grim ? '!' : '');
-  let p = cache.get(key);
-  if (!p) cache.set(key, (p = build(c, grim)));
-  return p;
+function tint(g: BufferGeometry, c: Color | Shade): BufferGeometry {
+  const n = g.index ? g.toNonIndexed() : g;
+  const p = n.getAttribute('position');
+  const a = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i += 3) {
+    let col: Color;
+    if (c instanceof Color) col = c;
+    else {
+      // One colour per triangle keeps painted bands crisp.
+      col = c((p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3, (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3, (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3);
+    }
+    for (let k = 0; k < 3; k++) a.set([col.r, col.g, col.b], (i + k) * 3);
+  }
+  n.setAttribute('color', new BufferAttribute(a, 3));
+  n.deleteAttribute('uv');
+  return n;
 }
 
-/** A sail: lofted like anything else, but every point knows how far across and how far up it is, and where the paint goes. */
-function sheet(rows: Vector3[][], emblem: number): BufferGeometry {
-  const g = surface(rows), w = rows[0].length, n = rows.length;
-  const wide = rows[n >> 1][0].distanceTo(rows[n >> 1][w - 1]), tall = rows[0][w >> 1].distanceTo(rows[n - 1][w >> 1]);
-  const size = Math.min(wide, tall) * emblem;
-  const a = new Float32Array(w * n * 4);
-  for (let i = 0; i < n; i++) for (let j = 0; j < w; j++) a.set([j / (w - 1), i / (n - 1), size / wide, size / tall], (i * w + j) * 4);
-  g.setAttribute('aSail', new BufferAttribute(a, 4));
+const box = (w: number, h: number, d: number, x: number, y: number, z: number): BufferGeometry => new BoxGeometry(w, h, d).translate(x, y, z);
+
+function surface(rows: Vector3[][], flip = false): BufferGeometry {
+  const pos: number[] = [], idx: number[] = [];
+  const w = rows[0].length;
+  for (const r of rows) for (const v of r) pos.push(v.x, v.y, v.z);
+  for (let i = 0; i < rows.length - 1; i++) {
+    for (let j = 0; j < w - 1; j++) {
+      const a = i * w + j, b = a + 1, c = a + w, d = c + 1;
+      if (flip) idx.push(a, c, b, b, c, d);
+      else idx.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
   return g;
 }
 
-function build(c: ShipClass, grim: boolean): ShipParts {
+/** Colour a lofted surface per grid cell, so painted bands follow the loft exactly. */
+function tintCells(g: BufferGeometry, cols: number, shade: (row: number, col: number) => Color): BufferGeometry {
+  const n = g.toNonIndexed();
+  const count = n.getAttribute('position').count;
+  const a = new Float32Array(count * 3);
+  for (let q = 0; q < count / 6; q++) {
+    const c = shade(Math.floor(q / cols), q % cols);
+    for (let k = 0; k < 6; k++) a.set([c.r, c.g, c.b], (q * 6 + k) * 3);
+  }
+  n.setAttribute('color', new BufferAttribute(a, 3));
+  return n;
+}
+
+const cache = new Map<string, ShipParts>();
+
+export function shipParts(c: ShipClass): ShipParts {
+  let p = cache.get(c.id);
+  if (!p) cache.set(c.id, (p = build(c)));
+  return p;
+}
+
+function build(c: ShipClass): ShipParts {
   const f = new HullForm(c);
   const r = new RNG(c.length * 31);
   const pal = c.pal;
@@ -255,11 +293,8 @@ function build(c: ShipClass, grim: boolean): ShipParts {
       for (let i = 0; i < cols; i++) {
         const x = lerp(-hb * 0.68, hb * 0.68, i / (cols - 1));
         const y = f.deck(0) + (small ? 0.1 : 0.65) - j * 2.1;
-        const w = (hb * 1.05) / cols, tall = small ? 0.8 : big ? 1.75 : 1.5;
-        glow.push(tint(lancet(w * 0.8, tall, 0.16, x, y, zt - 0.08), cGlow));
-        stern.push(tint(lancet(w * 0.8 + 0.3, tall + 0.36, 0.12, x, y, zt), cTrim));
-        // Leaded: one upright, one bar.
-        stern.push(tint(box(0.07, tall * 0.96, 0.06, x, y, zt - 0.1), cTrim), tint(box(w * 0.78, 0.07, 0.06, x, y - tall * 0.06, zt - 0.1), cTrim));
+        glow.push(tint(box((hb * 1.05) / cols, small ? 0.55 : 1.05, 0.16, x, y, zt), cGlow));
+        stern.push(tint(box((hb * 1.05) / cols + 0.22, small ? 0.75 : 1.28, 0.1, x, y, zt + 0.06), cTrim));
       }
     }
     const top = f.deck(0) + castleH * (big ? 1.85 : 1) + 1.1;
@@ -285,8 +320,21 @@ function build(c: ShipClass, grim: boolean): ShipParts {
     g.rotateX(Math.PI / 2 - 0.36);
     g.translate(0, f.deck(1) + f.bulwark * 0.6, f.z(0.955));
     bow.push(tint(g, cTrim));
+    const k = c.beam * 0.13;
+    const body = new ConeGeometry(k * 0.75, k * 3.2, 7);
+    body.rotateX(2.45);
+    body.translate(0, f.deck(1) - k * 0.35, f.z(1) + c.height * 0.36);
+    bow.push(tint(body, cBand));
+    const head = new SphereGeometry(k * 0.62, 8, 6);
+    head.translate(0, f.deck(1) + k * 0.95, f.z(1) + c.height * 0.36 + k * 1.1);
+    bow.push(tint(head, cBand));
+    for (const s of [-1, 1]) {
+      const horn = new ConeGeometry(k * 0.17, k * 1.3, 5);
+      horn.rotateZ(-s * 0.7);
+      horn.translate(s * k * 0.65, f.deck(1) + k * 1.65, f.z(1) + c.height * 0.36 + k * 0.95);
+      bow.push(tint(horn, cTrim));
+    }
   }
-  dress(c, f, side, { t: castleT, h: castleH }, grim, { stern, bow, glow });
 
   // Guns.
   const guns: Mount[] = [];
@@ -313,7 +361,7 @@ function build(c: ShipClass, grim: boolean): ShipParts {
 
   // Deck furniture.
   const put = (g: BufferGeometry, z: number, col: Color) => (z < 0 ? stern : bow).push(tint(g, col));
-  const cCrate = flatColor(0x6a4c2e), cIron = flatColor(0x2a2d30);
+  const cCrate = flatColor(0x8a6234), cIron = flatColor(0x33383c);
   const hz = f.z(0.47);
   put(box(c.beam * 0.28, 0.35, c.length * 0.09, 0, f.deck(0.47) + 0.25, hz), hz, cDark);
   if (!small) {
@@ -364,21 +412,21 @@ function build(c: ShipClass, grim: boolean): ShipParts {
     stern.push(tint(new CylinderGeometry(1.9, 2.1, 0.5, 12).translate(mortar.x, mortar.y, mortar.z), cTrim));
   }
 
-  const masts = c.masts.map((m, i) => mast(c, f, m.t, m.h, i, cTrim, grim));
+  const masts = c.masts.map((m, i) => mast(c, f, m.t, m.h, i, cTrim));
   const merge = (g: BufferGeometry[]) => mergeGeometries(g);
   return { form: f, bow: merge(bow), stern: merge(stern), glow: merge(glow), masts, guns, harpoons, mortar, helm, castleT, castleH, clutter };
 }
 
-function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, trim: Color, grim: boolean): MastParts {
+function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, trim: Color): MastParts {
   const z = f.z(t), base = f.deck(t);
   const wood: BufferGeometry[] = [], sails: BufferGeometry[] = [];
   const lines: number[] = [];
-  const cWood = new Color(0x4a382a).lerp(trim, 0.35);
+  const cWood = new Color(0x6a4a2c).lerp(trim, 0.35);
   const rad = c.beam * 0.042;
   // Built around the mast foot so it can topple about it.
   wood.push(tint(new CylinderGeometry(rad * 0.45, rad, h, 8).translate(0, h / 2, 0), cWood));
   const a = new Color(c.pal.sail), b = new Color(c.pal.sail2);
-  const canvas = (w0: number, w1: number, y0: number, y1: number, belly: number, stripes: number, emblem: number, plain: Color): BufferGeometry => {
+  const canvas = (w0: number, w1: number, y0: number, y1: number, belly: number, stripes: number): BufferGeometry => {
     const nx = stripes > 1 ? stripes * 2 : 10, ny = 6;
     const rows: Vector3[][] = [];
     for (let j = 0; j <= ny; j++) {
@@ -394,9 +442,9 @@ function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, tr
       rows.push(row);
     }
     const col = new Color();
-    return tintCells(sheet(rows, emblem), nx, (_row, x) => {
+    return tintCells(surface(rows), nx, (_row, x) => {
       const k = Math.floor(x / 2);
-      return col.copy(stripes > 1 && k % 2 === 0 ? b : plain).multiplyScalar(0.94 + 0.06 * Math.sin(k * 5.1));
+      return col.copy(stripes > 1 && k % 2 ? b : a).multiplyScalar(0.94 + 0.06 * Math.sin(k * 5.1));
     });
   };
   const yard = (w: number, y: number, zz: number) => {
@@ -418,9 +466,7 @@ function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, tr
       }
       main.push(row);
     }
-    // Patched with whatever was to hand.
-    const patch = new RNG(77), rag = new Color(0x6a5f50), cells = Array.from({ length: 49 }, () => patch.next());
-    sails.push(tintCells(sheet(main, 0.66), 7, (row, x) => (cells[row * 7 + x] > 0.86 ? rag : cells[row * 7 + x] > 0.7 ? b : a)));
+    sails.push(tintCells(surface(main), 7, (row) => (row % 2 ? a : b)));
     const jib: Vector3[][] = [];
     for (let j = 0; j <= 6; j++) {
       const v = j / 6;
@@ -432,7 +478,7 @@ function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, tr
       }
       jib.push(row);
     }
-    sails.push(tint(sheet(jib, 0), b));
+    sails.push(tint(surface(jib), a));
     const boom = new CylinderGeometry(rad * 0.4, rad * 0.4, 8, 6);
     boom.rotateX(Math.PI / 2);
     boom.translate(0, 2.05, -4);
@@ -448,15 +494,9 @@ function mast(c: ShipClass, f: HullForm, t: number, h: number, index: number, tr
     for (let k = 0; k < tiers; k++) {
       const sh = (h * 0.74) * [0.46, 0.34, 0.2][k] * (tiers === 2 ? 1.18 : 1);
       const w0 = wide * [1, 0.82, 0.62][k], w1 = wide * [0.88, 0.68, 0.48][k];
-      // The great courses carry the sign they sail under.
-      const first = Math.max(...c.masts.map((m) => m.t)) === t;
-      const sign = k === 0 && (first || (c.id === 'dread' && index === 1)) ? 0.92 : 0;
-      sails.push(canvas(w0, w1, y, y + sh, c.beam * 0.2, c.id === 'brig' ? 7 : 1, sign, c.id === 'warship' && k ? b : c.id === 'dread' && k === 2 ? b : a).translate(0, 0, rad * 1.5));
+      sails.push(canvas(w0, w1, y, y + sh, c.beam * 0.2, c.id === 'brig' ? 7 : c.id === 'dread' && k === 0 ? 5 : 1).translate(0, 0, rad * 1.5));
       yard(w1 * 1.12, y + sh, rad * 1.2);
-      if (k === 0) {
-        yard(w0 * 1.06, y - 0.1, rad * 1.2);
-        hoist(c, index, h, y - 0.1, w0 * 0.5, wood, grim);
-      }
+      if (k === 0) yard(w0 * 1.06, y - 0.1, rad * 1.2);
       y += sh + h * 0.022;
     }
     wood.push(tint(new CylinderGeometry(c.beam * 0.13, c.beam * 0.095, 0.95, 9, 1).translate(0, h * 0.7, 0), cWood));
@@ -501,7 +541,7 @@ export function cannonGeometry(): BufferGeometry {
 
 /** Deck ballista, bolt along +Z. */
 export function launcherGeometry(): BufferGeometry {
-  const iron = new Color(0x3a4146), wood = new Color(0x6b4a2c), bone = new Color(0xa59977);
+  const iron = new Color(0x3a4146), wood = new Color(0x6b4a2c), bone = new Color(0xe0d6bc);
   const parts = [tint(box(0.42, 0.4, 3.4, 0, 0, 0.2), wood), tint(box(0.6, 0.55, 0.7, 0, -0.1, -1.4), iron)];
   for (const s of [-1, 1]) {
     const arm = new BoxGeometry(2.1, 0.2, 0.3);

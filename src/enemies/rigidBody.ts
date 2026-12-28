@@ -16,8 +16,6 @@ export class RigidBody {
   readonly inv = new Matrix4();
   private readonly force = new Vector3();
   private readonly torque = new Vector3();
-  /** Fastest it may turn, rad/s. The bigger a thing is, the slower its tumble looks right. */
-  spin = 6;
 
   constructor(public mass: number, readonly inertia: Vector3) {}
 
@@ -53,8 +51,7 @@ export class RigidBody {
   addImpulseAt(j: Vector3, p: Vector3): void {
     this.vel.addScaledVector(j, 1 / this.mass);
     r.subVectors(p, this.pos);
-    // No faster than it may ever turn, and at once: men are thrown off this deck before the next step.
-    this.ang.add(this.invInertia(t.crossVectors(r, j))).clampLength(0, this.spin);
+    this.ang.add(this.invInertia(t.crossVectors(r, j)));
   }
 
   pointVel(p: Vector3, out: Vector3): Vector3 {
@@ -67,7 +64,7 @@ export class RigidBody {
     this.ang.addScaledVector(this.invInertia(t.copy(this.torque)), dt);
     this.force.set(0, 0, 0);
     this.torque.set(0, 0, 0);
-    this.ang.clampLength(0, this.spin);
+    this.ang.clampLength(0, 6);
     this.pos.addScaledVector(this.vel, dt);
     dq.set(this.ang.x * dt * 0.5, this.ang.y * dt * 0.5, this.ang.z * dt * 0.5, 0).multiply(this.quat);
     this.quat.set(this.quat.x + dq.x, this.quat.y + dq.y, this.quat.z + dq.z, this.quat.w + dq.w).normalize();

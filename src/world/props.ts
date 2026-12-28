@@ -7,15 +7,13 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fbm3, ridged3 } from '../core/noise';
 import { RNG, TAU, UP } from '../core/math';
-import { inMedium, WASH_GLSL } from '../render/medium';
+import { inMedium } from '../render/medium';
 import { ARENA_R, MAW, type Terrain } from './terrain';
 import { Wrecks } from './wrecks';
 
 export interface SolidSphere {
   c: Vector3;
   r: number;
-  /** Part of a wreck. */
-  wood?: boolean;
 }
 
 /** Vertical-ish column that ships must steer around. */
@@ -40,7 +38,7 @@ const paint = (g: BufferGeometry, hex: number, vary = 0): BufferGeometry => {
   return g;
 };
 
-export function rockGeometry(seed: number, detail: number, rough: number): BufferGeometry {
+function rockGeometry(seed: number, detail: number, rough: number): BufferGeometry {
   const g = new IcosahedronGeometry(1, detail);
   const p = g.getAttribute('position');
   const v = new Vector3();
@@ -144,42 +142,24 @@ function stackGeometry(seed: number): BufferGeometry {
   return g;
 }
 
-/** Beds of harder and softer stone, split by cracks, mapped from three sides of `at`. */
-const stone = (at: string): string => /* glsl */ `
-        vec3 fw = pow(abs(normalize(cross(dFdx(${at}), dFdy(${at})))) + 0.01, vec3(4.0));
-        fw /= fw.x + fw.y + fw.z;
-        vec2 a = ${at}.xz * 0.045, b = ${at}.xy * 0.045, c = ${at}.zy * 0.045;
-        vec4 big = texture2D(uPattern, a) * fw.y + texture2D(uPattern, b) * fw.z + texture2D(uPattern, c) * fw.x;
-        vec4 sml = texture2D(uPattern, a * 3.7) * fw.y + texture2D(uPattern, b * 3.7) * fw.z + texture2D(uPattern, c * 3.7) * fw.x;
-        float n = big.b, m = sml.a;
-        float bed = smoothstep(0.25, 0.75, sin(${at}.y * 0.9 + n * 7.0) * 0.5 + 0.5);
-        // Cracks open only where the stone is weak, or the network would read as reptile hide.
-        float crack = smoothstep(0.45, 1.0, sml.r) * smoothstep(0.5, 0.72, n) * 0.5;
-        diffuseColor.rgb *= (0.42 + n * 0.95 + m * 0.42 + sml.b * 0.5) * mix(0.8, 1.12, bed) * (1.0 - crack);`;
-
-/** Loose boulders. The grain belongs to the stone and turns with it, instead of to the place it happens to be. */
-export const boulderMaterial = (): MeshStandardMaterial =>
-  inMedium(new MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 }), {
-    key: 'boulder', yields: 0.2,
-    vPars: 'varying vec3 vL;',
-    vPos: /* glsl */ `
-      vL = position * 2.1;
-      #ifdef USE_INSTANCING
-        vL *= length(instanceMatrix[0].xyz);
-      #endif`,
-    fPars: 'varying vec3 vL;',
-    fColor: `{${stone('vL')} diffuseColor.rgb *= vec3(0.92, 1.0, 0.96); }`,
-    fEmissive: 'totalEmissiveRadiance += diffuseColor.rgb * uWaterShallow * smoothstep(0.0, 5.0, vKW.w - vKW.y) * 0.85;',
-  });
-
 export const rockMaterial = (): MeshStandardMaterial =>
   inMedium(new MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 }), {
     key: 'rock', yields: 0,
     fColor: /* glsl */ `
       {
-        ${stone('vKW.xyz')}
+        vec3 fw = pow(abs(normalize(cross(dFdx(vKW.xyz), dFdy(vKW.xyz)))) + 0.01, vec3(4.0));
+        fw /= fw.x + fw.y + fw.z;
+        vec2 a = vKW.xz * 0.045, b = vKW.xy * 0.045, c = vKW.zy * 0.045;
+        vec4 big = texture2D(uPattern, a) * fw.y + texture2D(uPattern, b) * fw.z + texture2D(uPattern, c) * fw.x;
+        vec4 sml = texture2D(uPattern, a * 3.7) * fw.y + texture2D(uPattern, b * 3.7) * fw.z + texture2D(uPattern, c * 3.7) * fw.x;
+        float n = big.b, m = sml.a;
+        // Beds of harder and softer stone, split by cracks.
+        float bed = smoothstep(0.25, 0.75, sin(vKW.y * 0.9 + n * 7.0) * 0.5 + 0.5);
+        // Cracks open only where the stone is weak, or the network would read as reptile hide.
+        float crack = smoothstep(0.45, 1.0, sml.r) * smoothstep(0.5, 0.72, n) * 0.5;
+        diffuseColor.rgb *= (0.42 + n * 0.95 + m * 0.42 + sml.b * 0.5) * mix(0.8, 1.12, bed) * (1.0 - crack);
         // Wet, weed-dark band where rock meets the sea.
-        float tide = (1.0 - smoothstep(-1.0, 5.0, vKW.y - vKW.w));
+        float tide = smoothstep(5.0, -1.0, vKW.y - vKW.w);
         diffuseColor.rgb = mix(diffuseColor.rgb * vec3(1.25, 1.18, 1.05), diffuseColor.rgb * vec3(0.55, 0.72, 0.66), tide);
       }`,
     // Drowned stone is lit from every side by the water itself, so undersides keep their texture.
@@ -189,7 +169,7 @@ export const rockMaterial = (): MeshStandardMaterial =>
       {
         float sd = vKW.w - vKW.y;
         float sn = texture2D(uPattern, vKW.xz * 0.05 + vec2(vKW.y * 0.04 - uTime * 0.03, uTime * 0.02)).g;
-        float churn = (1.0 - smoothstep(0.4, 5.5, sd + (0.5 - sn) * 4.0)) * step(-0.4, sd);
+        float churn = smoothstep(5.5, 0.4, sd + (0.5 - sn) * 4.0) * step(-0.4, sd);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, (uWaterShallow * 1.05 + 0.05) * (0.55 + sn * 0.9), churn * mix(0.18, 0.85, uUnder));
       }`,
   });
@@ -360,7 +340,7 @@ export class Props {
     }
     const geo = mergeGeometries(parts.map((p) => p.toNonIndexed()));
     const mat = inMedium(new MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: DoubleSide }), {
-      key: 'kelp', vPars: `uniform vec3 uSight, uBody; uniform vec4 uWash; ${WASH_GLSL}`,
+      key: 'kelp', vPars: 'uniform vec3 uSight;',
       vPos: /* glsl */ `
         #ifdef USE_INSTANCING
           vec3 kb = instanceMatrix[3].xyz;
@@ -374,8 +354,6 @@ export class Props {
           float kt = clamp(dot(kc, kl) / max(dot(kl, kl), 0.01), 0.0, 1.0);
           float kd = distance(kc, kl * kt) + step(1.0, kt) * 40.0;
           transformed.xz *= smoothstep(9.0, 24.0, length(kc)) * smoothstep(3.0, 9.0, kd);
-          // Something going by lays it over.
-          sw += kWash(vec3(kb.x, kb.y + kh * ks, kb.z)).xz * kh * (1.4 / ks);
           transformed.xz += sw * ks / max(length(instanceMatrix[0].xyz), 0.001);
         #endif`,
       fEmissive: `totalEmissiveRadiance += diffuseColor.rgb * uWaterShallow * 0.35;`,
@@ -430,7 +408,7 @@ export class Props {
       }
       return mergeGeometries(parts);
     };
-    const tint = [0xff6a5a, 0xf2a03d, 0xd95aa8, 0x57d3c0, 0xa48bc4, 0xe8d36a];
+    const tint = [0xff6a5a, 0xf2a03d, 0xd95aa8, 0x57d3c0, 0x8f6cf0, 0xe8d36a];
     const mat = inMedium(new MeshStandardMaterial({ roughness: 0.65 }), {
       key: 'coral',
       fEmissive: `totalEmissiveRadiance += diffuseColor.rgb * (0.16 + 0.1 * sin(uTime * 0.9 + vKW.x * 0.3));`,

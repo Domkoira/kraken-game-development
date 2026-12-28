@@ -4,7 +4,6 @@
  */
 import { Vector3 } from 'three';
 import { clamp, damp, easeOutCubic, lerp, saturate, smoothstep, TAU } from '../core/math';
-import { lubdub } from '../combat/feast';
 import type { Catch } from '../combat/grab';
 import { MIN_CHARGE } from '../combat/rupture';
 import { REACH } from '../combat/strike';
@@ -58,10 +57,7 @@ interface Wound {
 const V = new Vector3();
 const W = new Vector3();
 
-const NAME: Record<string, string> = {
-  crew: 'pirate', barrel: 'barrel', crate: 'crate', keg: 'powder keg', mast: 'torn mast', timber: 'timber', chunk: 'hull section',
-  cannon: 'cannon', anchor: 'anchor', rock: 'boulder', ball: 'cannonball', mortar: 'mortar shell',
-};
+const NAME: Record<string, string> = { crew: 'pirate', barrel: 'barrel', crate: 'crate', keg: 'powder keg', mast: 'broken mast' };
 
 /** Would a label at this world position be visible right now? */
 export function onScreen(sim: Sim, p: Vector3): boolean {
@@ -74,10 +70,8 @@ export class Overlay {
   /** Hidden parts of the tutorial still draw the crosshair, but menus hide everything. */
   visible = true;
   private readonly g: CanvasRenderingContext2D;
-  /** Size of the sheet in its own units, and pixels per unit: in a small window everything on it shrinks a little. */
   private w = 1;
   private h = 1;
-  private k = 1;
   private readonly spot: Spot = { x: 0, y: 0, scale: 1, front: true, on: true };
   private pops: Pop[] = [];
   private wounds: Wound[] = [];
@@ -151,12 +145,11 @@ export class Overlay {
 
   resize(w: number, h: number): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const k = (this.k = clamp(Math.min(h / 600, w / 1000), 0.66, 1));
-    this.w = w / k;
-    this.h = h / k;
+    this.w = w;
+    this.h = h;
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
-    this.g.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
+    this.g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   clear(): void {
@@ -200,17 +193,13 @@ export class Overlay {
     g.lineCap = 'round';
     g.lineJoin = 'round';
     this.boxes.length = 0;
-    const { k } = this;
-    for (const b of this.taken.blocks) this.boxes.push([w / 2 - b.half / k - 8, b.top / k - 4, w / 2 + b.half / k + 8, b.low / k + 6]);
+    for (const b of this.taken.blocks) this.boxes.push([w / 2 - b.half - 8, b.top - 4, w / 2 + b.half + 8, b.low + 6]);
     this.enemies(dt);
     this.kegs();
     this.arcs(dt);
     if (!this.sim.vitals.dead) {
-      if (!this.sim.feast.staged) {
-        this.hearts();
-        this.grabbing();
-        this.cross(dt);
-      }
+      this.grabbing();
+      this.cross(dt);
       this.mawing();
     }
     this.harpoons(dt);
@@ -260,13 +249,14 @@ export class Overlay {
   private enemies(dt: number): void {
     const { sim } = this;
     const aim = sim.grab.aim.hit;
+    const held = sim.grab.holding ? sim.grab.what?.ref : null;
     for (const s of sim.fleet.ships) {
       if (!s.alive) continue;
       const lit = (this.volley.get(s) ?? 9) + dt;
       this.volley.set(s, lit);
       W.copy(s.pos).setY(s.pos.y + s.cls.masts[0].h * 0.72 + 4);
       const near = s.pos.distanceTo(sim.kraken.body.pos);
-      const want = (s.sinceHit < 4 || aim.ship === s || sim.focus.ship === s) && near < 150 && !sim.grab.has(s) && !s.cls.boss;
+      const want = (s.sinceHit < 4 || aim.ship === s || sim.focus.ship === s) && near < 150 && s !== held && !s.cls.boss;
       // Opening the maw between the warning and the last ball would catch something: say so while it is true.
       const cue = lit < 1.5 && sim.maw.tempted(near);
       this.mark(s, W, s.pos, FOAM, near, Math.max(0, 1 - lit * 1.4), want ? s.cls.name : '', s.hp / s.maxHp, dt, sim.focus.ship === s, cue);
@@ -277,7 +267,7 @@ export class Overlay {
       W.y += 3.5 * m.scale;
       const near = m.pos.distanceTo(sim.kraken.body.pos);
       const threat = m.state === 'windup' ? 0.6 + 0.4 * Math.sin(this.t * 22) : m.state === 'charge' ? 1 : 0;
-      const want = (m.hitFlash > 0 || m.hp < m.maxHp || aim.mosa === m || sim.focus.mosa === m) && near < 90 && !sim.grab.has(m) && !m.alpha;
+      const want = (m.hitFlash > 0 || m.hp < m.maxHp || aim.mosa === m || sim.focus.mosa === m) && near < 90 && m !== held && !m.alpha;
       this.mark(m, W, m.pos, BONE, near, threat, want ? (m.state === 'stunned' ? 'Stunned' : 'Mosasaurus') : '', m.hp / m.maxHp, dt, sim.focus.mosa === m);
     }
   }
@@ -601,50 +591,11 @@ export class Overlay {
   }
 
   private label(c: Catch): string {
-    switch (c.kind) {
-      case 'ship': return !c.ref.alive ? 'the wreck' : c.ref.cls.boss ? 'the Sovereign' : c.ref.cls.name.toLowerCase();
-      case 'mosa': return c.ref.alive ? 'Mosasaurus' : 'the carcass';
-      case 'crew': return c.ref.captain ? 'the captain' : NAME.crew;
-      case 'powder': return NAME.keg;
-      case 'mast': return 'the mast';
-      case 'rope': return 'harpoon';
-      case 'shot': return NAME[c.ref.kind] ?? 'cannonball';
-      default: return NAME[c.ref.kind] ?? 'wreckage';
-    }
-  }
-
-  /** The middle of something that can be taken hold of. */
-  private middle(c: Catch, out: Vector3): Vector3 {
-    switch (c.kind) {
-      case 'ship': return out.copy(c.ref.pos).setY(c.ref.pos.y + 1);
-      case 'mosa': return c.ref.node(4, out);
-      case 'powder': return this.sim.powder.at(c.ref, out);
-      case 'mast': return c.ship.pieceAt(c.ref.parts.z).world(out.set(0, c.ref.parts.base + c.ref.parts.h * 0.5, c.ref.parts.z), out);
-      case 'rope': return out.copy(c.ref.head);
-      case 'crew': return out.copy(c.ref.pos).setY(c.ref.pos.y + 1.1);
-      default: return out.copy(c.ref.pos);
-    }
-  }
-
-  /** Iron on its way: a ring that closes as it comes, and turns bright in the moment it can be snatched. */
-  private catching(): void {
-    const { g, sim } = this, n = sim.grab.incoming;
-    if (!n || n.t > 1.05 || sim.maw.state === 'open' || sim.rupture.charging) return;
-    const p = this.project(W.copy(n.pos));
-    if (!p.on) return;
-    const col = n.ready ? GLOW : FOAM, a = n.ready ? 0.98 : 0.6 * saturate((1.05 - n.t) * 5);
-    const base = clamp(p.scale * 1.1, 11, 30), r = base + Math.max(0, n.t - 0.1) * 74;
-    for (const [w, c, k] of [[6, '2,18,26', 0.4 * a], [n.ready ? 3.4 : 2.2, col, a]] as [number, string, number][]) {
-      g.lineWidth = w;
-      g.strokeStyle = rgba(c, k);
-      g.beginPath();
-      g.arc(p.x, p.y, r, 0, TAU);
-      g.stroke();
-    }
-    if (!n.ready) return;
-    const y = clamp(p.y + r + 20, 40, this.h - 60);
-    this.keycap('RMB', p.x - 32, y);
-    this.text('Catch', p.x + 20, y, 18, GLOW, 1);
+    if (c.kind === 'ship') return c.ref.cls.boss ? 'the Sovereign' : c.ref.cls.name.toLowerCase();
+    if (c.kind === 'mosa') return 'Mosasaurus';
+    if (c.kind === 'crew') return NAME.crew;
+    if (c.kind === 'powder') return NAME.keg;
+    return NAME[c.ref.kind] ?? 'wreckage';
   }
 
   /** The maw: an iris closing on the crosshair while it drinks, and the mark a salvo would seek once it is full. */
@@ -704,14 +655,17 @@ export class Overlay {
   private grabbing(): void {
     const { g, sim } = this;
     const { grab } = sim;
-    const c = sim.rupture.charging || grab.incoming?.ready ? null : grab.candidate;
-    this.catching();
-    if (c) {
-      const p = this.project(this.middle(c, W));
+    const c = grab.candidate;
+    if (c && !sim.rupture.charging) {
+      const big = c.kind === 'ship' || c.kind === 'mosa';
+      if (c.kind === 'ship') W.copy(c.ref.pos).setY(c.ref.pos.y + 1);
+      else if (c.kind === 'mosa') c.ref.node(4, W);
+      else if (c.kind === 'powder') sim.powder.at(c.ref, W);
+      else W.copy(c.ref.pos).setY(c.ref.pos.y + (c.kind === 'crew' ? 1.1 : 0));
+      const p = this.project(W);
       if (p.on) {
-        const size = c.kind === 'mosa' ? 2.6 * c.ref.scale : c.kind === 'mast' ? c.ref.parts.h * 0.3 : c.kind === 'debris' ? Math.max(1.7, c.ref.radius * 1.25, c.ref.half * 0.7) : 1.7;
-        const r = c.kind === 'ship' ? clamp(p.scale * c.ref.cls.length * 0.32, 40, 190) : clamp(p.scale * size, 16, 130) * (c.kind === 'mast' ? 0.4 : 1);
-        const ry = c.kind === 'ship' ? r * 0.42 : c.kind === 'mast' ? r / 0.4 : r;
+        const r = c.kind === 'ship' ? clamp(p.scale * c.ref.cls.length * 0.32, 40, 190) : clamp(p.scale * (big ? 4 : 1.7), 16, 120);
+        const ry = c.kind === 'ship' ? r * 0.42 : r;
         this.bracket(p.x, p.y, r, ry, FOAM, 0.9);
         const y = clamp(p.y + ry + 20, 40, this.h - 60);
         const s = `Seize ${this.label(c)}`;
@@ -722,13 +676,12 @@ export class Overlay {
         this.text(s, p.x + 14, y, 17, FOAM, 0.95);
       }
     }
-    const main = grab.main;
-    if (!main?.held) return;
-    const { what } = main;
+    if (!grab.holding || !grab.what) return;
+    const what = grab.what;
     const p = this.project(grab.at);
     const x = clamp(p.x, 130, this.w - 130), y = clamp(p.y, 110, this.h - 190);
-    if (((what.kind === 'ship' || what.kind === 'mosa') && what.ref.alive) || what.kind === 'rope') {
-      const R = clamp(p.scale * (what.kind === 'ship' ? what.ref.cls.beam * 0.9 : what.kind === 'mosa' ? 5 : 2), 36, 100);
+    if (what.kind === 'ship' || what.kind === 'mosa') {
+      const R = clamp(p.scale * (what.kind === 'ship' ? what.ref.cls.beam * 0.9 : 5), 36, 100);
       g.lineWidth = 7;
       g.strokeStyle = 'rgba(2,18,26,.45)';
       g.beginPath();
@@ -739,25 +692,18 @@ export class Overlay {
       g.beginPath();
       g.arc(x, y, R, -TAU * 0.4, -TAU * 0.4 + TAU * 0.3 * clamp(grab.grip, 0, 1));
       g.stroke();
-      this.text(what.kind === 'rope' ? 'Rope' : grab.grip < 0.3 ? 'Slipping' : 'Grip', x, y - R - 16, 15, grab.grip < 0.3 ? CORAL : FOAM, 0.9);
+      this.text(grab.grip < 0.3 ? 'Slipping' : 'Grip', x, y - R - 16, 15, grab.grip < 0.3 ? CORAL : FOAM, 0.9);
       const half = Math.max(R * 0.81, 34);
       this.boxes.push([x - half, y - R - 26, x + half, y - R * 0.55]);
     }
-    if (grab.phase !== 'hold') return;
     const tips: [string, string][] = [];
-    const slam = !!grab.anvil(main);
-    if (grab.canHurl) tips.push(['LMB', what.kind === 'ship' || what.kind === 'mosa' ? 'Hurl' : what.kind === 'shot' || what.kind === 'rope' ? 'Hurl back' : 'Throw']);
-    if (what.kind === 'ship') tips.push(['E', grab.ownMast() ? 'Rip out mast' : slam ? 'Slam together' : 'Crush'], ['C', 'Drag under']);
-    else if (slam) tips.push(['E', 'Slam together']);
-    else if (what.kind === 'mosa') {
-      if (what.ref.alive) tips.push(['E', 'Crush']);
-    } else if (what.kind === 'crew') tips.push(['E', 'Devour']);
-    else if (what.kind === 'mast') tips.push(['E', 'Wrench out']);
-    else if (what.kind === 'rope') tips.push(['E', 'Yank']);
-    else if (what.kind === 'shot') {
-      if (sim.maw.hungry) tips.push(['E', 'Swallow']);
-    } else if (what.kind === 'debris' && what.ref.kind !== 'keg' && what.ref.kind !== 'cannon' && what.ref.kind !== 'anchor') tips.push(['E', 'Crush']);
-    if (!grab.candidate) tips.push(['RMB', what.kind === 'ship' || what.kind === 'mosa' || what.kind === 'mast' ? 'Let go' : 'Drop']);
+    if (what.kind === 'ship') {
+      if (grab.canHurl) tips.push(['LMB', 'Hurl']);
+      tips.push(['E', 'Crush'], ['C', 'Drag under'], ['RMB', 'Let go']);
+    } else if (what.kind === 'mosa') tips.push(['LMB', 'Hurl'], ['E', 'Crush'], ['RMB', 'Let go']);
+    else if (what.kind === 'crew') tips.push(['E', 'Devour'], ['LMB', 'Throw'], ['RMB', 'Drop']);
+    else tips.push(['LMB', 'Throw'], ['RMB', 'Drop']);
+    if (grab.phase !== 'hold') return;
     let total = 0;
     g.font = `700 17px ${SC}`;
     const widths = tips.map(([k, s]) => {
@@ -775,42 +721,6 @@ export class Overlay {
       this.text(s, cx + cw + 8, cy, 17, FOAM, 0.95, 'left');
       cx += widths[i];
     });
-  }
-
-  /** Every heart still beating in the water, and the offer to take the one within reach. */
-  private hearts(): void {
-    const { g, sim } = this, { feast, mosas } = sim;
-    if (feast.active) return;
-    const beat = lubdub(feast.pulse);
-    for (const m of mosas.list) {
-      if (!m.heart || m.gone) continue;
-      const d = m.chest(W).distanceTo(sim.kraken.body.pos), a = clamp((130 - d) / 40, 0, 1);
-      if (a <= 0) continue;
-      const near = feast.offer === m, p = this.project(W);
-      if (!p.on && !(near && p.front)) continue;
-      const r = (near ? clamp(p.scale * 0.95, 12, 24) : 8.5) * (1 + beat * 0.2);
-      const x = near ? clamp(p.x, 130, this.w - 130) : p.x, y = near ? clamp(p.y, 90, this.h - 190) : p.y;
-      g.beginPath();
-      g.moveTo(x, y + r);
-      g.bezierCurveTo(x - r * 1.75, y - r * 0.1, x - r * 0.95, y - r * 1.25, x, y - r * 0.42);
-      g.bezierCurveTo(x + r * 0.95, y - r * 1.25, x + r * 1.75, y - r * 0.1, x, y + r);
-      g.closePath();
-      g.lineWidth = 3.4;
-      g.strokeStyle = `rgba(2,18,26,${(a * 0.6).toFixed(3)})`;
-      g.stroke();
-      g.fillStyle = rgba(CORAL, a * (0.72 + beat * 0.28));
-      g.fill();
-      if (!near) {
-        this.text(`${Math.round(d)} m`, x, y + r + 11, 13, FOAM, a * 0.8);
-        continue;
-      }
-      const s = 'Tear out the heart', ty = y - r - 22;
-      g.font = `700 18px ${SC}`;
-      const half = g.measureText(s).width / 2, cw = this.capWidth('E');
-      this.boxes.push([x - half - cw - 4, ty - 14, x + half + 20, ty + 14]);
-      this.keycap('E', x - half - 6, ty);
-      this.text(s, x + cw / 2 + 2, ty, 18, EMBER, 1);
-    }
   }
 
   private capWidth(k: string): number {
@@ -892,7 +802,7 @@ export class Overlay {
       W.copy(o.pos).setY(o.pos.y + 3 + o.tier * 2);
       const p = this.project(W);
       if (!p.front) continue;
-      const a = smoothstep(0, 0.08, k) * (1 - smoothstep(0.7, 1, k)) * (this.sim.feast.staged ? 0.12 : 1);
+      const a = smoothstep(0, 0.08, k) * (1 - smoothstep(0.7, 1, k));
       const rise = easeOutCubic(k) * (26 + o.tier * 22);
       const big = o.tier === 2;
       const deed = o.key === 'Overboard' ? (o.n > 1 ? `${o.n} overboard` : 'Overboard') : o.n > 1 ? `${o.key} \u00d7${o.n}` : o.key;
@@ -903,7 +813,7 @@ export class Overlay {
         o.half = g.measureText(text).width / 2 + 6;
       }
       const up = big ? 21 : 11, down = big ? 44 : 11;
-      const left = this.taken.left / this.k, top = this.taken.top / this.k;
+      const { left, top } = this.taken;
       const edge = lerp(this.w - 16, Math.min(left - 12, this.w - 16), smoothstep(top - 50, top, p.y - rise + down));
       const x = clamp(p.x, o.half + 16, Math.max(edge - o.half, o.half + 16));
       const floor = x - o.half < 330 ? this.h - 275 : this.h - 130;

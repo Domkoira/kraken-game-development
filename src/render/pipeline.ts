@@ -100,8 +100,7 @@ export class Pipeline {
 
     this.mDown = pass(/* glsl */ `
       uniform sampler2D tSrc; uniform vec2 uTexel; uniform float uFirst;
-      // Clamped at both ends: one bad pixel must not bloom into a blot.
-      vec3 s(vec2 o){ return clamp(texture2D(tSrc, vUv + o * uTexel).rgb, 0.0, 40.0); }
+      vec3 s(vec2 o){ return min(texture2D(tSrc, vUv + o * uTexel).rgb, vec3(40.0)); }
       vec3 karis(vec3 c){ return c / (1.0 + max(c.r, max(c.g, c.b))); }
       void main(){
         vec3 a = s(vec2(-1.0)), b = s(vec2(1.0,-1.0)), c = s(vec2(-1.0,1.0)), d = s(vec2(1.0));
@@ -263,23 +262,6 @@ export class Pipeline {
       if (i < MIPS - 1) this.up.push(new WebGLRenderTarget(mw, mh, { ...opts, depthBuffer: false }));
     }
     this.raysRT = new WebGLRenderTarget(Math.max(2, w >> 2), Math.max(2, h >> 2), { ...opts, depthBuffer: false });
-  }
-
-  /**
-   * Build every shader a scene needs, for the target it is drawn into: one built for the screen is a different program,
-   * and the right one would then be built in the middle of a fight, the first time its thing comes into view.
-   */
-  async compile(scene: Scene, camera: PerspectiveCamera): Promise<void> {
-    const r = this.renderer;
-    r.setRenderTarget(this.main);
-    const wait = r.extensions.has('KHR_parallel_shader_compile') ? r.compileAsync(scene, camera) : void r.compile(scene, camera);
-    for (const pass of [this.mDown, this.mUp, this.mRays, this.mFinal]) {
-      this.tri.material = pass;
-      r.setRenderTarget(pass === this.mFinal ? null : this.main);
-      r.compile(this.fsScene, this.fsCam);
-    }
-    r.setRenderTarget(null);
-    await wait?.catch(() => {});
   }
 
   private blit(mat: ShaderMaterial, target: WebGLRenderTarget | null): void {

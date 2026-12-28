@@ -23,15 +23,13 @@ export function svg(markup: string): SVGElement {
   return document.importNode(doc.documentElement, true) as unknown as SVGElement;
 }
 
-/** Turns "Hold [Q] to block" into text with key caps. A comma or full stop stays with the key before it. */
+/** Turns "Hold [Q] to block" into text with key caps. */
 export function keyed(text: string): DocumentFragment {
   const f = document.createDocumentFragment();
-  text.split(/(\[[^\]]+\][.,:;!?)]*)/).forEach((part) => {
+  text.split(/(\[[^\]]+\])/).forEach((part) => {
     if (!part) return;
-    const m = /^\[([^\]]+)\](.*)$/.exec(part);
-    if (!m) f.append(part);
-    else if (m[2]) f.append(el('span', 'nb', el('kbd', '', m[1]), m[2]));
-    else f.append(el('kbd', '', m[1]));
+    if (part[0] === '[') f.append(el('kbd', '', part.slice(1, -1)));
+    else f.append(part);
   });
   return f;
 }

@@ -4,7 +4,6 @@
  */
 import { Vector3 } from 'three';
 import type { Ctx } from '../core/context';
-import { launchSpeed } from '../core/impact';
 import { clamp, damp, easeOutCubic, saturate, smoothstep, vrng } from '../core/math';
 import { poseBurst, poseCharge } from '../player/poses';
 import { sea, seaHeight } from '../world/waves';
@@ -128,7 +127,7 @@ export class Rupture {
         for (const a of kraken.arms) if (a.task === 'burst') a.setTask('idle');
       }
     }
-    rig.pullBack = this.charging ? 5 + this.level * 9 : this.bursting ? 15 : ctx.feast.staged ? -11 : ctx.grab.pull;
+    rig.pullBack = this.charging ? 5 + this.level * 9 : this.bursting ? 15 : ctx.grab.pull;
   }
 
   /** Water, wreckage, sailors and ships all slide toward the eye. */
@@ -146,12 +145,10 @@ export class Rupture {
       if (d > R || d < 9) continue;
       A.multiplyScalar(1 / d);
       const k = g * (1 - d / R) * dt * clamp(70 / s.cls.mass, 0.22, 1);
-      for (const { body } of s.pieces) {
-        body.vel.addScaledVector(A, k);
-        // Tangential drift: caught in the whirl.
-        body.vel.x += -A.z * k * 0.7;
-        body.vel.z += A.x * k * 0.7;
-      }
+      s.vel.addScaledVector(A, k);
+      // Tangential drift: caught in the whirl.
+      s.vel.x += -A.z * k * 0.7;
+      s.vel.z += A.x * k * 0.7;
       if (stats.maelstrom && s.alive) {
         this.pullT += dt;
         if (this.pullT > 0.4) {
@@ -162,11 +159,11 @@ export class Rupture {
       }
     }
     for (const o of ctx.debris.items) {
-      if (o.held || o.asleep) continue;
+      if (o.held) continue;
       A.subVectors(c, o.pos);
       const d = A.length();
       if (d > R || d < 5) continue;
-      o.vel.addScaledVector(A, (g * 2.4 * (1 - d / R) * dt) / d / (1 + o.mass * 0.08));
+      o.vel.addScaledVector(A, (g * 2.4 * (1 - d / R) * dt) / d);
     }
     for (const p of ctx.crew.all) {
       if (p.state !== 'swim') continue;
@@ -221,7 +218,7 @@ export class Rupture {
       if (d > radius || o.held) continue;
       A.subVectors(o.pos, at).normalize();
       A.y += 0.35;
-      debris.launch(o, A.multiplyScalar((1.15 - d / radius) * Math.min(60, launchSpeed(o.mass, 0.6 + L))));
+      debris.launch(o, A.multiplyScalar((1.15 - d / radius) * 60));
     }
     awareness.reveal(4);
     this.ride = smoothstep(15, 4, kraken.body.depth);

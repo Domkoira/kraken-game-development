@@ -1,7 +1,7 @@
 /** Cannonballs and mortar shells: ballistic, swept against everything, and mutually hostile. */
 import { DynamicDrawUsage, IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, ShaderMaterial, Vector3, AdditiveBlending } from 'three';
 import type { Ctx } from '../core/context';
-import { clamp, closestApproach, closestOnSegment, rng, vrng } from '../core/math';
+import { clamp, closestOnSegment, rng, vrng } from '../core/math';
 import { inMedium, MEDIUM_PARS, U } from '../render/medium';
 import { seaHeight } from '../world/waves';
 import type { Ship } from './ship';
@@ -32,10 +32,6 @@ export interface Shot {
   /** What a spat shot bends its path toward, and where on it, in ship space. */
   prey: Ship | null;
   spot: Vector3;
-  /** Caught by an arm: it goes where the arm goes. */
-  held: boolean;
-  /** Thrown by an arm, with a good deal more weight behind it than any gun has. */
-  hurled: boolean;
 }
 
 const CAP = 170;
@@ -45,9 +41,6 @@ const B = new Vector3();
 const C = new Vector3();
 const P0 = new Vector3();
 const P1 = new Vector3();
-const near = [0];
-/** Metres of water that take most of the speed out of a ball thrown by hand. */
-export const GLIDE = 74;
 
 /** Low-arc launch direction to hit `d` (relative) at speed v under gravity g. Returns false if out of range. */
 export function lob(d: Vector3, v: number, g: number, out: Vector3): boolean {
@@ -92,9 +85,9 @@ export class Shots {
         vertexShader: 'varying vec2 vP; void main(){ vP = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
         fragmentShader: `${MEDIUM_PARS} varying vec2 vP; uniform float uK;
           void main(){ float r = length(vP); float a = atan(vP.y, vP.x);
-            float rim = smoothstep(0.90, 0.95, r) * (1.0 - smoothstep(0.97, 1.0, r)) * step(0.35, fract(a * 2.546 + uTime * 0.6));
-            float close = (1.0 - smoothstep(0.0, 0.06, abs(r - (1.0 - uK)))) * 0.9;
-            float fill = (1.0 - smoothstep(0.2, 1.0, r)) * 0.12 * uK;
+            float rim = smoothstep(0.90, 0.95, r) * smoothstep(1.0, 0.97, r) * step(0.35, fract(a * 2.546 + uTime * 0.6));
+            float close = smoothstep(0.06, 0.0, abs(r - (1.0 - uK))) * 0.9;
+            float fill = smoothstep(1.0, 0.2, r) * 0.12 * uK;
             float v = (rim + close + fill) * step(r, 1.0);
             gl_FragColor = vec4(vec3(1.0, 0.13, 0.07) * v * 1.15, 1.0); }`,
       }));
@@ -114,10 +107,10 @@ export class Shots {
     if (this.live.length >= CAP) return null;
     const s = this.pool.pop() ?? {
       kind: 'ball', pos: new Vector3(), prev: new Vector3(), vel: new Vector3(), damage: 0, owner: null, reflected: false, wet: false,
-      age: 0, trail: 0, target: new Vector3(), flight: 1, dead: false, drawn: false, spat: 0, prey: null, spot: new Vector3(), held: false, hurled: false,
+      age: 0, trail: 0, target: new Vector3(), flight: 1, dead: false, drawn: false, spat: 0, prey: null, spot: new Vector3(),
     };
     s.kind = 'ball';
-    s.reflected = s.wet = s.dead = s.drawn = s.held = s.hurled = false;
+    s.reflected = s.wet = s.dead = s.drawn = false;
     s.age = s.trail = s.spat = 0;
     s.prey = null;
     this.live.push(s);
@@ -204,32 +197,6 @@ export class Shots {
     }
   }
 
-  /** Seconds until this shot comes nearest to the Kraken, or -1 if it will miss by more than `miss` metres. */
-  approach(s: Shot, miss: number): number {
-    if (s.reflected || s.held || s.dead || s.drawn) return -1;
-    const { kraken } = this.ctx;
-    const t = closestApproach(s.pos, s.vel, kraken.center(A), kraken.body.vel, near);
-    return t < 0 || near[0] > miss ? -1 : t;
-  }
-
-  /** Plucked out of the air. A shell's fuse goes on burning. */
-  seize(s: Shot): void {
-    s.held = s.reflected = true;
-    s.age = 0;
-    s.vel.set(0, 0, 0);
-    if (s.kind === 'mortar') s.flight = 3.2;
-  }
-
-  /** Thrown back by hand, or simply let go of. */
-  hurl(s: Shot, vel: Vector3, worth: number): void {
-    s.held = false;
-    s.hurled = true;
-    s.age = 0;
-    s.wet = s.pos.y < seaHeight(s.pos.x, s.pos.z);
-    s.vel.copy(vel);
-    s.damage *= worth;
-  }
-
   /** A tentacle happens to cross a shot in mid-air. */
   swat(a: Vector3, b: Vector3, r: number): void {
     for (const s of this.live) {
@@ -265,17 +232,6 @@ export class Shots {
     P1.copy(k.pos).addScaledVector(k.axis, 8.6);
     for (const s of this.live) {
       s.age += dt;
-      if (s.held) {
-        if (s.kind === 'mortar') {
-          ctx.fx.fuse(s.pos);
-          s.flight -= dt;
-          if (s.flight <= 0) {
-            s.reflected = false;
-            this.burst(s);
-          }
-        }
-        continue;
-      }
       s.prev.copy(s.pos);
       const surf = seaHeight(s.pos.x, s.pos.z);
       if (s.spat) {
@@ -292,13 +248,9 @@ export class Shots {
           ctx.fx.explosion(s.pos, 0.5);
           continue;
         }
-      } else if (s.wet && s.pos.y > surf + 0.4) {
-        // Out into the air again.
-        s.wet = false;
-        ctx.fx.splash(s.pos, 1);
       } else if (s.wet) {
-        s.vel.multiplyScalar(s.hurled ? 1 / (1 + (s.vel.length() / GLIDE) * dt) : Math.exp(-3.4 * dt));
-        s.vel.y -= (s.hurled ? 3 : 5) * dt;
+        s.vel.multiplyScalar(Math.exp(-3.4 * dt));
+        s.vel.y -= 5 * dt;
       } else s.vel.y -= BALL_G * dt;
       s.pos.addScaledVector(s.vel, dt);
       s.trail += dt;
@@ -319,19 +271,6 @@ export class Shots {
       if (s.age > 9 || (s.wet && s.vel.lengthSq() < 90) || s.pos.y < -70) {
         s.dead = true;
         continue;
-      }
-      if (!s.reflected && !s.drawn) {
-        const d = ctx.debris.shield(s.prev, s.pos, A);
-        if (d) {
-          if (s.kind === 'mortar') {
-            s.pos.copy(A);
-            this.burst(s);
-          } else {
-            ctx.debris.stop(d, A, s.vel, s.damage);
-            s.dead = true;
-          }
-          continue;
-        }
       }
       if (!s.reflected && !s.drawn && !ctx.vitals.dead && this.versusKraken(s)) continue;
       this.versusShips(s);
@@ -396,8 +335,8 @@ export class Shots {
       return;
     }
     for (const o of ctx.fleet.ships) {
-      if (!o.solid || (o === s.owner && !s.reflected) || (s.hurled && o.held > 0 && s.age < 0.5)) continue;
-      if (o.gap(s.pos) > 6) continue;
+      if (!o.solid || (o === s.owner && !s.reflected)) continue;
+      if (o.pos.distanceToSquared(s.pos) > (o.radius + 6) ** 2) continue;
       if (!o.sweep(s.prev, s.pos, 0.4, A)) continue;
       const method = s.reflected ? 'reflect' : 'friendly';
       B.copy(s.vel).normalize();
@@ -411,11 +350,6 @@ export class Shots {
       }
       o.hit({ pos: A.clone(), dir: B.clone(), amount: s.reflected ? s.damage : s.damage * 1.1, impulse: s.reflected ? 60 : 24, method, heavy: s.reflected });
       ctx.fx.woodBurst(A, B, s.reflected ? 1.2 : 0.6);
-      if (s.reflected && s.kind === 'mortar') {
-        s.pos.copy(A);
-        this.burst(s);
-        return;
-      }
       if (s.reflected) {
         ctx.fx.explosion(A, 0.8);
         ctx.events.emit('explosion', { pos: A.clone(), size: 0.8, under: false });

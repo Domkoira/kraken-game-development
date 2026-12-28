@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RNG, TAU, UP, basisFromForwardUp, clamp, damp } from '../core/math';
-import { inMedium, MEDIUM_PARS, U, WASH_GLSL } from '../render/medium';
+import { inMedium, MEDIUM_PARS, U } from '../render/medium';
 import type { Terrain } from './terrain';
 
 interface School {
@@ -58,7 +58,6 @@ export class Ambience {
       transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { ...U, uPx: { value: 1 } },
       vertexShader: /* glsl */ `
         ${MEDIUM_PARS}
-        ${WASH_GLSL}
         uniform float uPx;
         varying float vA;
         void main() {
@@ -67,12 +66,11 @@ export class Ambience {
           vec3 p = s * B + vec3(sin(uTime * 0.23 + s.y * 44.0) * 1.6, -uTime * (0.25 + s.x * 0.5), cos(uTime * 0.19 + s.x * 37.0) * 1.6);
           vec3 rel = mod(p - cameraPosition + B * 0.5, B) - B * 0.5;
           vec3 w = cameraPosition + rel;
-          w += kWash(w);
           vec4 mv = viewMatrix * vec4(w, 1.0);
           gl_Position = projectionMatrix * mv;
           float d = -mv.z;
           gl_PointSize = clamp((0.6 + s.z * 1.5) * 95.0 * uPx / max(d, 1.0), 1.0, 9.0 * uPx);
-          vA = (1.0 - smoothstep(14.0, 42.0, length(rel))) * smoothstep(1.0, 5.0, d) * (0.25 + s.z * 0.5);
+          vA = smoothstep(42.0, 14.0, length(rel)) * smoothstep(1.0, 5.0, d) * (0.25 + s.z * 0.5);
           if (uUnder < 0.5 || w.y > uCamSurf - 0.4) gl_Position = vec4(3.0, 3.0, 3.0, 1.0);
         }`,
       fragmentShader: /* glsl */ `
@@ -80,7 +78,7 @@ export class Ambience {
         varying float vA;
         void main() {
           float r = length(gl_PointCoord - 0.5);
-          float a = (1.0 - smoothstep(0.1, 0.5, r)) * vA;
+          float a = smoothstep(0.5, 0.1, r) * vA;
           gl_FragColor = vec4((uWaterShallow * 0.75 + 0.1) * a, 1.0);
         }`,
     });
@@ -114,13 +112,12 @@ export class Ambience {
           vec3 dir = -uSunDirW;
           vec3 toCam = normalize(cameraPosition - top);
           vec3 side = normalize(cross(dir, toCam));
-          // Broad and soft: a narrow one reads as a stray line, not as light.
-          float w = 9.0 + aSeed.z * 13.0;
+          float w = 3.0 + aSeed.z * 11.0;
           vec3 p = top + dir * position.y * 86.0 + side * position.x * w * (0.65 + position.y * 0.9);
           vQ = vec2(position.x + 0.5, position.y);
           vS = aSeed.w;
           float r = length(rel);
-          vA = (1.0 - smoothstep(B * 0.24, B * 0.5, r)) * smoothstep(6.0, 30.0, r) * step(0.5, uUnder);
+          vA = smoothstep(B * 0.5, B * 0.28, r) * smoothstep(6.0, 26.0, r) * step(0.5, uUnder);
           vA *= 0.55 + 0.45 * sin(uTime * (0.35 + aSeed.z * 0.5) + aSeed.w * 40.0);
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }`,
@@ -130,8 +127,8 @@ export class Ambience {
         varying vec2 vQ; varying float vA; varying float vS;
         void main() {
           float e = sin(vQ.x * 3.14159);
-          float st = texture2D(uPattern, vec2(vQ.x * 0.2 + vS * 7.0 + uTime * 0.004, vS + uTime * 0.01)).b;
-          float a = e * e * smoothstep(0.1, 1.0, st) * pow(clamp(1.0 - vQ.y, 0.0, 1.0), 1.7) * smoothstep(0.0, 0.14, vQ.y);
+          float st = texture2D(uPattern, vec2(vQ.x * 0.35 + vS * 7.0 + uTime * 0.004, vS + uTime * 0.01)).b;
+          float a = e * e * smoothstep(0.25, 0.85, st) * pow(1.0 - vQ.y, 1.7) * smoothstep(0.0, 0.05, vQ.y);
           gl_FragColor = vec4(uSunColor * (uWaterShallow + 0.05) * a * vA * uGain * 0.78, 1.0);
         }`,
     });
@@ -160,7 +157,7 @@ export class Ambience {
       key: 'fish',
       vPos: /* glsl */ `
         #ifdef USE_INSTANCING
-          transformed.x += sin(uTime * 11.0 + instanceMatrix[3].x * 2.0 + transformed.z * 2.6) * 0.16 * (1.0 - smoothstep(-1.6, 0.5, transformed.z));
+          transformed.x += sin(uTime * 11.0 + instanceMatrix[3].x * 2.0 + transformed.z * 2.6) * 0.16 * smoothstep(0.5, -1.6, transformed.z);
         #endif`,
       fEmissive: `totalEmissiveRadiance += diffuseColor.rgb * 0.12;`,
     });
@@ -237,10 +234,8 @@ export class Ambience {
           vec3 d = normalize(fall);
           vec3 side = normalize(cross(d, w - cameraPosition));
           float len = 1.5;
-          // A drop against the lens would be a bar across the picture: none is ever drawn wider than those farther off.
-          float far = length(w + d * len * 0.5 - cameraPosition);
-          vec3 q = w + d * position.y * len + side * position.x * min(0.035, far * 0.0035);
-          vA = uRain * 0.34 * (1.0 - smoothstep(12.0, 42.0, far)) * smoothstep(2.0, 7.0, far) * step(aSeed.z, uRain);
+          vec3 q = w + d * position.y * len + side * position.x * 0.035;
+          vA = uRain * 0.34 * smoothstep(42.0, 12.0, length(rel)) * smoothstep(1.5, 6.0, length(rel)) * step(aSeed.z, uRain);
           gl_Position = projectionMatrix * viewMatrix * vec4(q, 1.0);
           if (uUnder > 0.5 || w.y < uCamSurf - 20.0) gl_Position = vec4(3.0, 3.0, 3.0, 1.0);
         }`,

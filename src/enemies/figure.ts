@@ -9,7 +9,6 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TAU } from '../core/math';
-import { limb } from './shapes';
 import { inMedium } from '../render/medium';
 
 /** Parts. Left and right follow the model's own +X and -X; pairs sit next to each other. */
@@ -123,10 +122,6 @@ export interface Bearing {
   afloat: boolean;
   /** Levelling a musket. */
   aiming: boolean;
-  /** Swimming for it: the arms go round and round, 0..1. */
-  crawl: number;
-  /** One arm flung out at something in front of him. */
-  point: boolean;
 }
 
 /** Strike a living pose at `feet`, with `base` turning the model's axes to the world's. */
@@ -153,10 +148,7 @@ export function stand(out: Pose, feet: Vector3, base: Quaternion, scale: number,
   for (let s = 0; s < 2; s++) {
     const side = s ? -1 : 1, ph = m.phase + s * Math.PI;
     const swing = Math.sin(ph) * (run * 0.75 * (m.lift < 1 ? 1 : 0.2) + m.flail);
-    // Over the top and back down past the hip, one after the other.
-    const round = ((ph * 0.55 + s * 1.4) % TAU) - Math.PI;
-    const lift = m.point && s ? 1.62 + 0.1 * Math.sin(m.phase * 2.3) : m.lift - swing;
-    const pitch = -(m.crawl > 0.5 ? 1.5 - round : lift);
+    const pitch = -(m.lift - swing);
     const spread = side * (0.1 + (m.lift > 2 ? 0.34 : 0) + m.flail * 0.35);
     bend(q, TORSO, ARM + s, pitch, m.aiming ? side * -0.24 : spread);
     bend(q, ARM + s, FORE + s, -(m.aiming ? 0.35 + s * 0.6 : 0.16 + run * 0.7 + m.flail * (0.7 + 0.5 * Math.cos(ph * 1.3)) + c * 0.5));
@@ -172,8 +164,7 @@ const TEX_W = BONES * 2;
 
 /** Skin every vertex to its part. Two texels per part: rotation, then translation. */
 const SKIN_PARS = /* glsl */ `
-  attribute vec4 aPart; // part, what it belongs to, bare skin or fire, dyed cloth
-  attribute vec4 aCoat; // colour of the cloth, what he wears
+  attribute vec4 aPart; // part, hat, bare skin, dyed cloth
   uniform highp sampler2D uBones;
   vec4 gQ; vec3 gT;
   vec3 kTurn(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -190,21 +181,11 @@ const SKIN_PARS = /* glsl */ `
       return 0.5;
     #endif
   }
-  /** Every man owns more than he wears: the rest folds away to nothing. Two hats, iron, a mask, a captain's hat. */
-  bool kDoffed(float who) {
-    int part = int(aPart.y + 0.5), kit = int(aCoat.w + 0.5);
-    if (part == 0) return false;
-    if (part == 3) return (kit & 1) == 0;
-    if (part == 4) return (kit & 2) == 0;
-    if (part == 5) return (kit & 1) != 0;
-    return (kit & 1) != 0 || (part == 1) != (who < 0.45);
-  }
+  /** Every man owns two hats and wears one: the other folds away to nothing. */
+  bool kDoffed(float who) { return aPart.y > 0.5 && (aPart.y < 1.5) != (who < 0.45); }
 `;
 
-/** What a man wears beside his coat. Iron comes with a musket. A captain's iron is a horned helm. */
-export const IRON = 1, MASK = 2;
-
-/** Every pirate alive or otherwise, drawn in one call. Their captains, who have more to them, in another. */
+/** Every pirate alive or otherwise, drawn in one call. */
 export class Figures {
   readonly mesh: InstancedMesh;
   private readonly bones: Float32Array;
@@ -212,32 +193,30 @@ export class Figures {
   private readonly coat: InstancedBufferAttribute;
   private n = 0;
 
-  constructor(private readonly cap: number, captains = false) {
+  constructor(private readonly cap: number) {
     this.bones = new Float32Array(cap * TEX_W * 4);
     this.tex = new DataTexture(this.bones, TEX_W, cap, RGBAFormat, FloatType);
     this.tex.minFilter = this.tex.magFilter = NearestFilter;
     this.tex.generateMipmaps = false;
     this.tex.needsUpdate = true;
     const uniforms = { uBones: { value: this.tex } };
-    const geo = captains ? captainGeometry() : pirateGeometry();
-    this.coat = new InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+    const geo = pirateGeometry();
+    this.coat = new InstancedBufferAttribute(new Float32Array(cap * 3), 3);
     this.coat.setUsage(DynamicDrawUsage);
     geo.setAttribute('aCoat', this.coat);
     const mat = inMedium(new MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), {
       key: 'pirate', yields: 0.3, uniforms,
-      vPars: `varying float vBurn;${SKIN_PARS}`, fPars: 'varying float vBurn;',
+      vPars: `attribute vec3 aCoat;${SKIN_PARS}`,
       vNormal: 'kPart(); objectNormal = kTurn(gQ, objectNormal);',
       vPos: /* glsl */ `
         {
           float who = kWho();
           if (kDoffed(who)) transformed = vec3(0.0, 1.7, 0.0);
-          vBurn = step(1.5, aPart.z);
-          if (aPart.z > 0.5 && aPart.z < 1.5) vColor.rgb *= mix(vec3(1.06, 1.0, 0.95), vec3(0.34, 0.25, 0.21), smoothstep(0.35, 1.0, fract(who * 7.3)));
-          vColor.rgb *= mix(vec3(1.0), aCoat.rgb, aPart.w);
+          if (aPart.z > 0.5) vColor.rgb *= mix(vec3(1.06, 1.0, 0.95), vec3(0.34, 0.25, 0.21), smoothstep(0.35, 1.0, fract(who * 7.3)));
+          vColor.rgb *= mix(vec3(1.0), aCoat, aPart.w);
           transformed = kTurn(gQ, transformed) + gT;
         }`,
-      // Dark men on a dark deck: a little of the sky comes off everything they wear.
-      fEmissive: 'totalEmissiveRadiance += diffuseColor.rgb * (0.12 + vBurn * (3.2 + 1.4 * sin(uTime * 9.0 + vKW.x * 3.0))) + mix(uFogColor, uSkyTop, 0.5) * (0.012 + 0.2 * pow(1.0 - min(abs(dot(normal, normalize(vViewPosition))), 1.0), 2.5)) * smoothstep(-2.0, 0.5, vKW.y - vKW.w);',
+      fEmissive: 'totalEmissiveRadiance += diffuseColor.rgb * 0.1;',
     });
     this.mesh = new InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -261,7 +240,7 @@ export class Figures {
   }
 
   /** Draw one figure. `origin` is any point near him; it keeps the numbers in the texture small. */
-  put(origin: Vector3, scale: number, coat: Color, kit: number, pose: Pose): void {
+  put(origin: Vector3, scale: number, coat: Color, pose: Pose): void {
     if (this.n >= this.cap) return;
     const n = this.n++;
     pose.solve();
@@ -289,10 +268,9 @@ export class Figures {
     m[j + 14] = origin.z;
     m[j + 15] = 1;
     const c = this.coat.array as Float32Array;
-    c[n * 4] = coat.r;
-    c[n * 4 + 1] = coat.g;
-    c[n * 4 + 2] = coat.b;
-    c[n * 4 + 3] = kit;
+    c[n * 3] = coat.r;
+    c[n * 3 + 1] = coat.g;
+    c[n * 3 + 2] = coat.b;
   }
 
   end(): void {
@@ -304,174 +282,58 @@ export class Figures {
   }
 }
 
-const TRICORN = 1, BANDANA = 2, ARMOUR = 3, SKULL = 4, GREAT_HAT = 5;
-const FIRE = 2;
-const HIDE = 0xd4a07c, CLOTH = 0xffffff, LINEN = 0x9c8f76, BLACK = 0x0f0c0d, LEATHER = 0x2c1b11, STEEL = 0x545a5f, RUSTED = 0x5a3a28, BONE = 0xb9ac8a, HAIR = 0x17100d;
-
-type Add = (g: BufferGeometry, hex: number, part: number, dyed?: number, skin?: number, kit?: number) => void;
-const cyl = (top: number, low: number, h: number, seg = 6, open = false): BufferGeometry => new CylinderGeometry(top, low, h, seg, 1, open);
-
-/** Collects painted parts, each tagged with the bone it hangs from and the outfit it belongs to. */
-function wardrobe(): { add: Add; done: () => BufferGeometry } {
-  const parts: BufferGeometry[] = [];
-  return {
-    add: (g, hex, part, dyed = 0, skin = 0, kit = 0) => {
-      const n = g.index ? g.toNonIndexed() : g;
-      const c = new Color(hex), k = n.getAttribute('position').count;
-      const col = new Float32Array(k * 3), tag = new Float32Array(k * 4);
-      for (let i = 0; i < k; i++) {
-        col.set([c.r, c.g, c.b], i * 3);
-        tag.set([part, kit, skin, dyed], i * 4);
-      }
-      n.setAttribute('color', new BufferAttribute(col, 3));
-      n.setAttribute('aPart', new BufferAttribute(tag, 4));
-      n.deleteAttribute('uv');
-      parts.push(n);
-    },
-    done: () => mergeGeometries(parts),
-  };
-}
-
-/** Arms and legs, the same on everyone. */
-function limbs(add: Add): void {
-  for (let i = 0; i < 2; i++) {
-    const s = i ? -1 : 1, x = s * 0.31;
-    add(new SphereGeometry(0.095, 6, 5).translate(x * 0.94, 1.4, 0), CLOTH, ARM + i, 1);
-    add(cyl(0.085, 0.074, 0.32).translate(x, 1.24, 0), CLOTH, ARM + i, 1);
-    add(new SphereGeometry(0.074, 6, 4).translate(x, 1.07, 0), CLOTH, ARM + i, 1);
-    add(cyl(0.075, 0.095, 0.08).translate(x, 1.02, 0), 0x9a9088, FORE + i, 1);
-    add(cyl(0.052, 0.042, 0.24, 5).translate(x, 0.94, 0), HIDE, FORE + i, 0, 1);
-    const l = s * 0.125;
-    add(new SphereGeometry(0.128, 6, 4).translate(l, 0.8, 0), 0x2e2822, THIGH + i);
-    add(cyl(0.125, 0.09, 0.4).translate(l, 0.61, 0), 0x2e2822, THIGH + i);
-    add(new SphereGeometry(0.09, 6, 4).translate(l, 0.41, 0), 0x2e2822, THIGH + i);
-    add(cyl(0.108, 0.09, 0.09).translate(l, 0.37, 0), 0x3a2417, SHIN + i);
-    add(cyl(0.078, 0.07, 0.32).translate(l, 0.21, 0), BLACK, SHIN + i);
-    add(new SphereGeometry(0.09, 6, 4).scale(0.85, 0.7, 1.7).translate(l, 0.06, 0.06), BLACK, SHIN + i);
-  }
-}
-
-/** A death's head for a hat, `r` across. */
-function badge(add: Add, r: number, y: number, z: number, kit: number): void {
-  add(new SphereGeometry(r, 7, 5).scale(1, 0.95, 0.6).translate(0, y, z), BONE, HEAD, 0, 0, kit);
-  add(new BoxGeometry(r * 1.05, r * 0.8, r * 0.7).translate(0, y - r * 0.95, z), BONE, HEAD, 0, 0, kit);
-  for (const s of [-1, 1]) add(new BoxGeometry(r * 0.5, r * 0.46, r * 0.3).translate(s * r * 0.42, y - r * 0.05, z + r * 0.55), BLACK, HEAD, 0, 0, kit);
-}
+const TRICORN = 1, BANDANA = 2;
 
 function pirateGeometry(): BufferGeometry {
-  const { add, done } = wardrobe();
-  // Coat with a pinched waist and a flared skirt, shirt front, crossed belts and a buckle.
-  add(cyl(0.235, 0.2, 0.4, 9).scale(1.16, 1, 0.8).translate(0, 1.24, 0), CLOTH, TORSO, 1);
-  add(cyl(0.12, 0.235, 0.09, 9).scale(1.16, 1, 0.8).translate(0, 1.485, 0), CLOTH, TORSO, 1);
-  add(cyl(0.2, 0.33, 0.4, 9).scale(1.12, 1, 0.86).translate(0, 0.84, 0), 0xa8a2a0, TORSO, 1);
-  add(new BoxGeometry(0.15, 0.36, 0.04).rotateX(-0.09).translate(0, 1.27, 0.168), LINEN, TORSO);
-  for (const s of [-1, 1]) add(new BoxGeometry(0.055, 0.5, 0.03).rotateZ(s * 0.72).rotateX(-0.09).translate(0, 1.26, 0.196), LEATHER, TORSO);
-  add(cyl(0.21, 0.215, 0.075, 9).scale(1.18, 1, 0.86).translate(0, 1.045, 0), LEATHER, TORSO);
-  add(new BoxGeometry(0.09, 0.08, 0.03).translate(0, 1.045, 0.185), 0x8d7a4c, TORSO);
+  const parts: BufferGeometry[] = [];
+  const add = (g: BufferGeometry, hex: number, part: number, dyed = 0, skin = 0, hat = 0) => {
+    const n = g.index ? g.toNonIndexed() : g;
+    const c = new Color(hex), k = n.getAttribute('position').count;
+    const col = new Float32Array(k * 3), tag = new Float32Array(k * 4);
+    for (let i = 0; i < k; i++) {
+      col.set([c.r, c.g, c.b], i * 3);
+      tag.set([part, hat, skin, dyed], i * 4);
+    }
+    n.setAttribute('color', new BufferAttribute(col, 3));
+    n.setAttribute('aPart', new BufferAttribute(tag, 4));
+    n.deleteAttribute('uv');
+    parts.push(n);
+  };
+  const cyl = (top: number, low: number, h: number, seg = 6, open = false) => new CylinderGeometry(top, low, h, seg, 1, open);
+  const skin = 0xe0a884, white = 0xffffff, linen = 0xe6dcc6, dark = 0x1a1412;
+  // Coat with a pinched waist and a flared skirt, shirt front, belt and buckle.
+  add(cyl(0.235, 0.2, 0.4, 9).scale(1.16, 1, 0.8).translate(0, 1.24, 0), white, TORSO, 1);
+  add(cyl(0.12, 0.235, 0.09, 9).scale(1.16, 1, 0.8).translate(0, 1.485, 0), white, TORSO, 1);
+  add(cyl(0.2, 0.33, 0.4, 9).scale(1.12, 1, 0.86).translate(0, 0.84, 0), 0xc4c0c0, TORSO, 1);
+  add(new BoxGeometry(0.15, 0.36, 0.04).rotateX(-0.09).translate(0, 1.27, 0.168), linen, TORSO);
+  add(cyl(0.21, 0.215, 0.075, 9).scale(1.18, 1, 0.86).translate(0, 1.045, 0), 0x33200f, TORSO);
+  add(new BoxGeometry(0.08, 0.07, 0.03).translate(0, 1.045, 0.185), 0xe0b04a, TORSO);
   // Head: jaw, nose, beard, eyes.
-  add(cyl(0.065, 0.08, 0.12).translate(0, 1.53, 0), HIDE, HEAD, 0, 1);
-  add(new SphereGeometry(0.15, 9, 7).scale(0.94, 1.1, 1).translate(0, 1.68, 0.01), HIDE, HEAD, 0, 1);
-  add(new ConeGeometry(0.032, 0.085, 4).rotateX(1.9).translate(0, 1.675, 0.17), HIDE, HEAD, 0, 1);
-  add(new SphereGeometry(0.125, 7, 5, 0, TAU, Math.PI * 0.42).scale(1, 1.25, 0.95).translate(0, 1.625, 0.045), HAIR, HEAD);
-  for (const s of [-1, 1]) add(new SphereGeometry(0.02, 5, 3).translate(s * 0.056, 1.705, 0.143), BLACK, HEAD);
-  add(cyl(0.36, 0.17, 0.11, 3).rotateY(Math.PI).translate(0, 1.8, 0.01), 0x17141a, HEAD, 0, 0, TRICORN);
-  add(cyl(0.365, 0.355, 0.025, 3).rotateY(Math.PI).translate(0, 1.86, 0.01), 0x8f8468, HEAD, 0, 0, TRICORN);
-  add(new SphereGeometry(0.155, 8, 4, 0, TAU, 0, Math.PI / 2).scale(1, 1.1, 1).translate(0, 1.8, 0.01), 0x17141a, HEAD, 0, 0, TRICORN);
-  badge(add, 0.05, 1.86, 0.19, TRICORN);
-  add(new SphereGeometry(0.163, 8, 4, 0, TAU, 0, Math.PI * 0.52).scale(0.97, 1.02, 1.04).translate(0, 1.715, 0), CLOTH, HEAD, 1, 0, BANDANA);
-  add(new ConeGeometry(0.05, 0.2, 4).rotateX(-2.5).translate(0.02, 1.66, -0.2), CLOTH, HEAD, 1, 0, BANDANA);
-  badge(add, 0.042, 1.8, 0.145, BANDANA);
-  // Iron, and whatever the sea has done to it: breast and back, shoulders, a morion with a comb. These men carry the muskets.
-  add(cyl(0.262, 0.238, 0.22, 9).scale(1.16, 1, 0.86).translate(0, 1.34, 0), STEEL, TORSO, 0, 0, ARMOUR);
-  add(cyl(0.238, 0.224, 0.15, 9).scale(1.16, 1, 0.86).translate(0, 1.155, 0), RUSTED, TORSO, 0, 0, ARMOUR);
-  add(new SphereGeometry(0.172, 9, 5, 0, TAU, 0, Math.PI * 0.52).scale(1, 1.06, 1.05).translate(0, 1.735, 0.01), STEEL, HEAD, 0, 0, ARMOUR);
-  add(cyl(0.2, 0.235, 0.035, 10).scale(1, 1, 1.42).translate(0, 1.75, 0.02), RUSTED, HEAD, 0, 0, ARMOUR);
-  add(cyl(0.185, 0.185, 0.03, 12).rotateZ(Math.PI / 2).scale(1, 0.62, 1.05).translate(0, 1.88, 0.01), STEEL, HEAD, 0, 0, ARMOUR);
+  add(cyl(0.065, 0.08, 0.12).translate(0, 1.53, 0), skin, HEAD, 0, 1);
+  add(new SphereGeometry(0.15, 9, 7).scale(0.94, 1.1, 1).translate(0, 1.68, 0.01), skin, HEAD, 0, 1);
+  add(new ConeGeometry(0.032, 0.085, 4).rotateX(1.9).translate(0, 1.675, 0.17), skin, HEAD, 0, 1);
+  add(new SphereGeometry(0.125, 7, 5, 0, TAU, Math.PI * 0.42).scale(1, 1.25, 0.95).translate(0, 1.625, 0.045), 0x3a2415, HEAD);
+  for (const s of [-1, 1]) add(new SphereGeometry(0.02, 5, 3).translate(s * 0.056, 1.705, 0.143), dark, HEAD);
+  add(cyl(0.34, 0.17, 0.11, 3).rotateY(Math.PI).translate(0, 1.8, 0.01), 0x201c22, HEAD, 0, 0, TRICORN);
+  add(cyl(0.345, 0.335, 0.025, 3).rotateY(Math.PI).translate(0, 1.86, 0.01), 0xc79a3e, HEAD, 0, 0, TRICORN);
+  add(new SphereGeometry(0.155, 8, 4, 0, TAU, 0, Math.PI / 2).scale(1, 1.1, 1).translate(0, 1.8, 0.01), 0x201c22, HEAD, 0, 0, TRICORN);
+  add(new SphereGeometry(0.163, 8, 4, 0, TAU, 0, Math.PI * 0.52).scale(0.97, 1.02, 1.04).translate(0, 1.715, 0), white, HEAD, 1, 0, BANDANA);
+  add(new ConeGeometry(0.05, 0.2, 4).rotateX(-2.5).translate(0.02, 1.66, -0.2), white, HEAD, 1, 0, BANDANA);
   for (let i = 0; i < 2; i++) {
-    const s = i ? -1 : 1;
-    add(new SphereGeometry(0.135, 7, 4, 0, TAU, 0, Math.PI * 0.55).translate(s * 0.31, 1.385, 0), STEEL, ARM + i, 0, 0, ARMOUR);
-    add(cyl(0.128, 0.142, 0.035, 7).translate(s * 0.31, 1.365, 0), RUSTED, ARM + i, 0, 0, ARMOUR);
+    const s = i ? -1 : 1, x = s * 0.31;
+    add(new SphereGeometry(0.095, 6, 5).translate(x * 0.94, 1.4, 0), white, ARM + i, 1);
+    add(cyl(0.085, 0.074, 0.32).translate(x, 1.24, 0), white, ARM + i, 1);
+    add(new SphereGeometry(0.074, 6, 4).translate(x, 1.07, 0), white, ARM + i, 1);
+    add(cyl(0.075, 0.095, 0.08).translate(x, 1.02, 0), 0xb8b0a8, FORE + i, 1);
+    add(cyl(0.052, 0.042, 0.24, 5).translate(x, 0.94, 0), skin, FORE + i, 0, 1);
+    add(new SphereGeometry(0.058, 5, 4).scale(0.85, 1.25, 1).translate(x, 0.81, 0.01), skin, FORE + i, 0, 1);
+    const l = s * 0.125;
+    add(new SphereGeometry(0.128, 6, 4).translate(l, 0.8, 0), 0x574b40, THIGH + i);
+    add(cyl(0.125, 0.09, 0.4).translate(l, 0.61, 0), 0x574b40, THIGH + i);
+    add(new SphereGeometry(0.09, 6, 4).translate(l, 0.41, 0), 0x574b40, THIGH + i);
+    add(cyl(0.108, 0.09, 0.09).translate(l, 0.37, 0), 0x2e2018, SHIN + i);
+    add(cyl(0.078, 0.07, 0.32).translate(l, 0.21, 0), dark, SHIN + i);
+    add(new SphereGeometry(0.09, 6, 4).scale(0.85, 0.7, 1.7).translate(l, 0.06, 0.06), dark, SHIN + i);
   }
-  add(new BoxGeometry(0.04, 0.72, 0.045).translate(-0.31, 0.62, 0.035), 0x20242a, FORE + 1, 0, 0, ARMOUR);
-  add(new BoxGeometry(0.055, 0.36, 0.08).translate(-0.31, 1.06, 0.03), 0x3a2417, FORE + 1, 0, 0, ARMOUR);
-  // Somebody's face, worn over his own.
-  add(new SphereGeometry(0.158, 9, 7).scale(0.96, 1.06, 0.72).translate(0, 1.695, 0.052), 0xc9bd9c, HEAD, 0, 0, SKULL);
-  add(new BoxGeometry(0.15, 0.09, 0.1).translate(0, 1.565, 0.09), 0xb3a684, HEAD, 0, 0, SKULL);
-  for (const s of [-1, 1]) add(new SphereGeometry(0.043, 6, 5).scale(1.05, 1, 0.5).translate(s * 0.06, 1.7, 0.155), BLACK, HEAD, 0, 0, SKULL);
-  add(new ConeGeometry(0.022, 0.05, 3).translate(0, 1.645, 0.164), BLACK, HEAD, 0, 0, SKULL);
-  add(new BoxGeometry(0.12, 0.014, 0.02).translate(0, 1.585, 0.142), BLACK, HEAD, 0, 0, SKULL);
-  limbs(add);
-  for (let i = 0; i < 2; i++) add(new SphereGeometry(0.058, 5, 4).scale(0.85, 1.25, 1).translate((i ? -1 : 1) * 0.31, 0.81, 0.01), HIDE, FORE + i, 0, 1);
-  return done();
-}
-
-/**
- * The man at the wheel. They say Blackbeard went into a fight with slow matches burning under his hat, so that
- * his face looked out of a cloud of smoke. The flagship's master has given up on having a face at all.
- */
-function captainGeometry(): BufferGeometry {
-  const { add, done } = wardrobe();
-  const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
-  // A greatcoat to the calves, cuffs and collar turned up.
-  add(cyl(0.25, 0.2, 0.4, 10).scale(1.16, 1, 0.84).translate(0, 1.24, 0), CLOTH, TORSO, 1);
-  add(cyl(0.13, 0.25, 0.09, 10).scale(1.16, 1, 0.84).translate(0, 1.485, 0), CLOTH, TORSO, 1);
-  add(cyl(0.2, 0.46, 0.84, 10).scale(1.08, 1, 0.94).translate(0, 0.64, -0.03), 0x9a9492, TORSO, 1);
-  add(cyl(0.2, 0.125, 0.17, 8, true).scale(1.1, 1, 1).translate(0, 1.56, -0.04), CLOTH, TORSO, 1);
-  add(new BoxGeometry(0.17, 0.36, 0.04).rotateX(-0.09).translate(0, 1.27, 0.186), 0x6f1616, TORSO);
-  // A sash, a sling with three brace of pistols.
-  add(cyl(0.222, 0.228, 0.13, 10).scale(1.18, 1, 0.92).translate(0, 1.04, 0), 0x7c1414, TORSO);
-  add(new BoxGeometry(0.07, 0.4, 0.03).rotateZ(-0.25).translate(-0.2, 0.86, 0.2), 0x7c1414, TORSO);
-  add(new BoxGeometry(0.11, 0.62, 0.035).rotateZ(0.78).rotateX(-0.09).translate(0, 1.27, 0.212), LEATHER, TORSO);
-  for (let i = 0; i < 3; i++) {
-    const x = -0.13 + i * 0.13, y = 1.14 + i * 0.13;
-    add(new BoxGeometry(0.035, 0.17, 0.04).rotateZ(-0.5).translate(x, y, 0.24), 0x4a2c18, TORSO);
-    add(new BoxGeometry(0.03, 0.11, 0.03).rotateZ(-0.5).translate(x + 0.05, y - 0.1, 0.24), 0x3a3f44, TORSO);
-  }
-  add(new BoxGeometry(0.12, 0.1, 0.035).translate(0, 1.045, 0.215), 0x9a8450, TORSO);
-  // Spiked iron on his shoulders.
-  for (let i = 0; i < 2; i++) {
-    const s = i ? -1 : 1;
-    add(new SphereGeometry(0.16, 8, 4, 0, TAU, 0, Math.PI * 0.56).translate(s * 0.32, 1.4, 0), 0x2b2f33, ARM + i);
-    add(cyl(0.152, 0.17, 0.035, 8).translate(s * 0.32, 1.375, 0), 0x8f8468, ARM + i);
-    for (const z of [-0.08, 0.05]) add(new ConeGeometry(0.03, 0.16, 4).rotateZ(-s * 0.7).translate(s * 0.4, 1.56, z), 0x2b2f33, ARM + i);
-  }
-  // Face, hair, and the beard: to his belt, plaited, with the matches in it.
-  add(cyl(0.07, 0.085, 0.12).translate(0, 1.53, 0), 0xb99a80, HEAD);
-  add(new SphereGeometry(0.155, 9, 7).scale(0.94, 1.1, 1).translate(0, 1.68, 0.01), 0xb99a80, HEAD);
-  add(new ConeGeometry(0.036, 0.1, 4).rotateX(1.9).translate(0, 1.68, 0.18), 0xa98a70, HEAD);
-  for (const s of [-1, 1]) {
-    add(new BoxGeometry(0.075, 0.022, 0.03).rotateZ(s * 0.35).translate(s * 0.062, 1.742, 0.15), HAIR, HEAD);
-    add(new SphereGeometry(0.021, 5, 4).translate(s * 0.058, 1.71, 0.148), 0xff5a1a, HEAD, 0, FIRE);
-  }
-  add(cyl(0.16, 0.25, 0.42, 9).scale(1, 1, 0.72).translate(0, 1.6, -0.075), HAIR, HEAD);
-  add(new SphereGeometry(0.15, 9, 6, 0, TAU, Math.PI * 0.42).scale(1.04, 1.3, 1).translate(0, 1.63, 0.045), HAIR, HEAD);
-  add(new ConeGeometry(0.155, 0.58, 8).rotateX(Math.PI - 0.16).scale(1, 1, 0.62).translate(0, 1.33, 0.2), HAIR, HEAD);
-  for (const [x, y, l, lean] of [[-0.12, 1.3, 0.4, 0.22], [0.12, 1.3, 0.4, -0.22], [-0.055, 1.2, 0.44, 0.08], [0.06, 1.2, 0.42, -0.1]]) {
-    add(new ConeGeometry(0.045, l, 5).rotateX(Math.PI - 0.12).rotateZ(lean).translate(x, y, 0.235), HAIR, HEAD);
-    add(new BoxGeometry(0.05, 0.03, 0.05).translate(x * 1.18, y - l * 0.24, 0.25), 0x7c1414, HEAD);
-    add(new SphereGeometry(0.024, 5, 4).translate(x * 1.42, y - l * 0.52, 0.26), 0xff6a1e, HEAD, 0, FIRE);
-  }
-  // The hat: half a yard of black felt, bone for braid, his sign on the front, a red plume.
-  add(cyl(0.56, 0.22, 0.17, 3).rotateY(Math.PI).translate(0, 1.85, 0.02), 0x121014, HEAD, 0, 0, GREAT_HAT);
-  add(cyl(0.565, 0.55, 0.035, 3).rotateY(Math.PI).translate(0, 1.945, 0.02), 0x9b8f70, HEAD, 0, 0, GREAT_HAT);
-  add(new SphereGeometry(0.19, 9, 5, 0, TAU, 0, Math.PI / 2).scale(1, 1.15, 1).translate(0, 1.86, 0), 0x121014, HEAD, 0, 0, GREAT_HAT);
-  badge(add, 0.088, 1.97, 0.27, GREAT_HAT);
-  add(limb([V(0.2, 1.93, -0.05), V(0.36, 2.2, -0.16), V(0.34, 2.3, -0.42), V(0.26, 2.08, -0.66)], (u) => 0.02 + 0.075 * Math.sin(Math.min(1, u * 1.15) * Math.PI), 5, 9), 0x7a1216, HEAD, 0, 0, GREAT_HAT);
-  for (const s of [-1, 1]) add(new SphereGeometry(0.026, 5, 4).translate(s * 0.19, 1.77, 0.13), 0xff6a1e, HEAD, 0, FIRE, GREAT_HAT);
-  // Or a beast's skull with the horns left on, and green fire where the eyes were.
-  add(new SphereGeometry(0.21, 9, 7).scale(0.98, 1.05, 1.02).translate(0, 1.75, 0.02), 0xa89c7c, HEAD, 0, 0, ARMOUR);
-  add(new ConeGeometry(0.13, 0.36, 6).rotateX(Math.PI / 2 + 0.55).scale(1, 1, 1).translate(0, 1.64, 0.25), 0xb9ac8a, HEAD, 0, 0, ARMOUR);
-  for (const s of [-1, 1]) {
-    add(new SphereGeometry(0.055, 6, 5).scale(1, 0.8, 0.6).translate(s * 0.095, 1.76, 0.2), BLACK, HEAD, 0, 0, ARMOUR);
-    add(new SphereGeometry(0.03, 5, 4).translate(s * 0.095, 1.76, 0.225), 0x5affb0, HEAD, 0, FIRE, ARMOUR);
-    add(limb([V(s * 0.16, 1.85, 0), V(s * 0.46, 1.94, -0.04), V(s * 0.6, 2.22, 0.03), V(s * 0.47, 2.5, 0.12)], (u) => 0.07 * Math.pow(1 - u, 0.7), 6, 9), 0x3a3328, HEAD, 0, 0, ARMOUR);
-  }
-  // A cutlass where his right hand is, and an iron hook where his left was.
-  add(new SphereGeometry(0.06, 5, 4).scale(0.9, 1.25, 1).translate(-0.31, 0.81, 0.01), 0xb99a80, FORE + 1);
-  add(cyl(0.085, 0.05, 0.05, 7).translate(-0.31, 0.73, 0.02), 0x8d7a4c, FORE + 1);
-  add(limb([V(-0.31, 0.74, 0.02), V(-0.31, 0.42, 0.0), V(-0.31, 0.12, 0.05), V(-0.31, -0.12, 0.2)], (u) => 0.042 * Math.pow(1 - u, 0.35), 4, 7).scale(1, 1, 1), 0x9aa3a8, FORE + 1);
-  add(cyl(0.062, 0.04, 0.09, 6).translate(0.31, 0.83, 0), 0x3a3f44, FORE);
-  add(limb([V(0.31, 0.8, 0), V(0.31, 0.66, 0.02), V(0.31, 0.58, 0.1), V(0.31, 0.65, 0.19)], (u) => 0.024 * (1 - 0.7 * u), 5, 8), 0x6a7278, FORE);
-  limbs(add);
-  return done();
+  return mergeGeometries(parts);
 }

@@ -25,8 +25,6 @@ export interface Mood {
   cloudDark: number;
   stars: number;
   disc: number;
-  /** How hard the sun, or whatever is left of it, glitters on the swell. */
-  glint: number;
   rain: number;
   lightning: number;
   exposure: number;
@@ -46,7 +44,7 @@ const base: Mood = {
   skyTop: c(0x1f5f9e), fog: c(0x93b9c9), fogSun: c(0xffbd72), airDensity: 0.00105,
   shallow: c(0x1b8fb0), deep: c(0x052a4e), waterDensity: 0.0108,
   hemiSky: c(0xbfe0ea), hemiGround: c(0x24505a), hemiPower: 1.25,
-  sea: 0.62, cloud: 0.42, cloudDark: 0.1, stars: 0, disc: 1, glint: 0.8, rain: 0, lightning: 0,
+  sea: 0.62, cloud: 0.42, cloudDark: 0.1, stars: 0, disc: 1, rain: 0, lightning: 0,
   exposure: 1.0, gloom: 0, bloom: 0.5, rays: 0.55, caustics: 1, tint: c(0xffffff), saturation: 1.08,
 };
 
@@ -56,32 +54,32 @@ export const MOODS = {
   /** High pale noon with a stiff wind. */
   trade: {
     ...base, sunAz: 170, sunEl: 46, sun: c(0xfff1d6), sunPower: 3.5, skyTop: c(0x2a76b8), fog: c(0xb4d2dc), fogSun: c(0xe8eee4),
-    shallow: c(0x1d9cc0), deep: c(0x06325a), sea: 0.92, cloud: 0.5, glint: 0.9, hemiPower: 1.4, exposure: 0.95,
+    shallow: c(0x1d9cc0), deep: c(0x06325a), sea: 0.92, cloud: 0.5, hemiPower: 1.4, exposure: 0.95,
   },
   /** Red sails, red sky. */
   crimson: {
     ...base, sunAz: 238, sunEl: 8, sun: c(0xff8a4a), sunPower: 3.4, skyTop: c(0x3a3560), fog: c(0xb87a6c), fogSun: c(0xff8d4e),
     airDensity: 0.0015, shallow: c(0x2b7f9c), deep: c(0x101f44), hemiSky: c(0xd9a9a0), hemiGround: c(0x283a52), hemiPower: 1.15,
-    sea: 1.05, cloud: 0.62, cloudDark: 0.38, glint: 1, exposure: 1.04, gloom: 0.28, bloom: 0.6, rays: 0.75,
+    sea: 1.05, cloud: 0.62, cloudDark: 0.38, exposure: 1.04, gloom: 0.28, bloom: 0.6, rays: 0.75,
   },
   /** Storm: black swell, rain, lightning. */
   storm: {
     ...base, sunAz: 200, sunEl: 32, sun: c(0xbfd2dd), sunPower: 1.7, skyTop: c(0x26363f), fog: c(0x66797f), fogSun: c(0x8fa3a5),
     airDensity: 0.0027, shallow: c(0x1c7690), deep: c(0x05203a), waterDensity: 0.0118, hemiSky: c(0x9fb9c0), hemiGround: c(0x1d3b44),
-    hemiPower: 1.5, sea: 1.85, cloud: 1, cloudDark: 0.85, disc: 0, glint: 0.12, rain: 1, lightning: 1, exposure: 1.1, gloom: 0.42, bloom: 0.55, rays: 0.25,
+    hemiPower: 1.5, sea: 1.85, cloud: 1, cloudDark: 0.85, disc: 0, rain: 1, lightning: 1, exposure: 1.1, gloom: 0.42, bloom: 0.55, rays: 0.25,
     caustics: 0.55, saturation: 0.92,
   },
-  /** Moonlight. The hunter of the deep comes out. The sky stays pale enough to draw black rigging against. */
+  /** Moonlight. The hunter of the deep comes out. */
   moon: {
-    ...base, sunAz: 150, sunEl: 34, sun: c(0xa9cdf5), sunPower: 2.3, skyTop: c(0x1d3759), fog: c(0x2b4a5e), fogSun: c(0x6f93b0),
+    ...base, sunAz: 150, sunEl: 34, sun: c(0xa9cdf5), sunPower: 2.1, skyTop: c(0x0c1a33), fog: c(0x2b4a5e), fogSun: c(0x6f93b0),
     airDensity: 0.0013, shallow: c(0x1b7a9c), deep: c(0x041a38), waterDensity: 0.0108, hemiSky: c(0x7fa6c9), hemiGround: c(0x143044),
-    hemiPower: 1.5, sea: 0.95, cloud: 0.4, cloudDark: 0.5, stars: 1, glint: 0.6, exposure: 1.22, gloom: 0.3, bloom: 0.75, rays: 0.5, caustics: 0.9, saturation: 1.05,
+    hemiPower: 1.35, sea: 0.95, cloud: 0.4, cloudDark: 0.5, stars: 1, exposure: 1.22, gloom: 0.3, bloom: 0.75, rays: 0.5, caustics: 0.9, saturation: 1.05,
   },
   /** The dread fleet arrives under a bleeding dawn. */
   blood: {
     ...base, sunAz: 196, sunEl: 11, sun: c(0xff8450), sunPower: 3.3, skyTop: c(0x2d2740), fog: c(0x8a5a58), fogSun: c(0xff8652),
     airDensity: 0.0019, shallow: c(0x286f8a), deep: c(0x101a38), hemiSky: c(0xc98f8a), hemiGround: c(0x24303f), hemiPower: 1.3,
-    sea: 1.55, cloud: 0.8, cloudDark: 0.62, glint: 1, rain: 0.25, lightning: 0.45, exposure: 1.1, gloom: 0.32, bloom: 0.6, rays: 0.8, caustics: 0.8, saturation: 0.98,
+    sea: 1.55, cloud: 0.8, cloudDark: 0.62, rain: 0.25, lightning: 0.45, exposure: 1.1, gloom: 0.32, bloom: 0.6, rays: 0.8, caustics: 0.8, saturation: 0.98,
   },
 } satisfies Record<string, Mood>;
 

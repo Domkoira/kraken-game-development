@@ -10,7 +10,6 @@ import { Ocean } from './ocean';
 import { Props } from './props';
 import { Sky } from './sky';
 import { Terrain } from './terrain';
-import { Wash } from './wash';
 import { sea, seaHeight } from './waves';
 import { Lightning, Weather } from './weather';
 
@@ -29,9 +28,6 @@ export class World {
   readonly sun = new DirectionalLight(0xffffff, 3);
   readonly hemi = new HemisphereLight(0xffffff, 0x224455, 1);
   private readonly flashes: { light: PointLight; power: number; decay: number }[] = [];
-  /** Whatever is large enough to stir the sea, refreshed every step. */
-  private readonly washes = Array.from({ length: 6 }, () => new Wash());
-  private stirring = 0;
   camUnder = false;
   /** Where the lens was at the last draw. */
   readonly eye = new Vector3();
@@ -82,25 +78,6 @@ export class World {
     best.decay = decay;
   }
 
-  /** Forget last step's currents. */
-  still(): void {
-    this.stirring = 0;
-  }
-  /** Something of this girth is moving through the water here. */
-  stir(pos: Vector3, vel: Vector3, girth: number): void {
-    if (this.stirring < this.washes.length) this.washes[this.stirring++].set(pos, vel, girth);
-  }
-  /** How fast the water at `p` is being shoved about, m/s. */
-  flow(p: Vector3, out: Vector3): Vector3 {
-    out.set(0, 0, 0);
-    for (let i = 0; i < this.stirring; i++) this.washes[i].add(p, out);
-    return out;
-  }
-  /** The sea as a hull feels it: the swell, and what passes through and under it. */
-  surface(x: number, z: number): number {
-    return seaHeight(x, z) + this.ocean.disturbance(x, z);
-  }
-
   private adapt = 0;
 
   updateWeather(dt: number, onThunder: (near: number) => void): void {
@@ -120,9 +97,6 @@ export class World {
     U.uTime.value = sea.time;
     U.uSight.value.set(0, 5, 0).applyQuaternion(camera.quaternion).add(focus);
     U.uVeil.value = staged ? 0 : 1;
-    const { pos, vel } = this.washes[0];
-    U.uBody.value.copy(pos);
-    U.uWash.value.set(vel.x, vel.y, vel.z, this.stirring ? vel.length() : 0);
     U.uSeaState.value = sea.state;
     U.uVortex.value.set(sea.vortexX, sea.vortexZ, sea.vortexDepth, sea.vortexRadius);
     U.uSunDir.value.copy(L);
@@ -148,7 +122,6 @@ export class World {
     this.sky.uniforms.uCloudDark.value = w.cloudDark;
     this.sky.uniforms.uStars.value = w.stars;
     this.sky.uniforms.uDisc.value = w.disc;
-    this.ocean.glint.value = w.glint;
 
     this.sun.color.copy(w.sun);
     this.sun.intensity = w.sunPower * (1 + this.lightning.level * 0.6);

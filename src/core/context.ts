@@ -3,14 +3,12 @@
  * and import each other only as types, so there are no runtime cycles.
  */
 import type { CameraRig } from '../camera/cameraRig';
-import type { Feast } from '../combat/feast';
 import type { Focus } from '../combat/focus';
 import type { Grab } from '../combat/grab';
 import type { Guard } from '../combat/guard';
 import type { Maw } from '../combat/maw';
 import type { Rupture } from '../combat/rupture';
 import type { Strike } from '../combat/strike';
-import type { Sweep } from '../combat/sweep';
 import type { Vitals } from '../combat/vitals';
 import type { Awareness } from '../enemies/awareness';
 import type { Crew } from '../enemies/crew';
@@ -45,8 +43,6 @@ export interface Tuning {
   sight: number;
   /** Whether even the cutters have learned to roll powder over the side. */
   pots: boolean;
-  /** Whether these pirates have given up every last scruple, and hung the proof of it on their ships. */
-  grim: boolean;
   /** Multiplies the odds that a ship carries powder kegs on deck. 0 for none. */
   powder: number;
 }
@@ -69,8 +65,6 @@ export interface Ctx {
   harpoons: Harpoons;
   mosas: MosaPack;
   strike: Strike;
-  sweep: Sweep;
-  feast: Feast;
   grab: Grab;
   guard: Guard;
   rupture: Rupture;

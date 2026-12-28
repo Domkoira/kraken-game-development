@@ -30,19 +30,6 @@ function shape(x: number, z: number): number {
   return h;
 }
 
-const SAND = new Color(0xc9b48a), ROCK = new Color(0x55616a), WEED = new Color(0x4f7a52), DARK = new Color(0x3d5360);
-
-/** What the sea bed is made of at a point, and the colour that gives it. `slope` is 0 on the flat. */
-export function floorTint(x: number, y: number, z: number, slope: number, out: { c: Color; sand: number; rock: number; weed: number; dark: number }): void {
-  const n = fbm3(x * 0.035, 7, z * 0.035, 3);
-  const rock = smoothstep(0.05, 0.2, slope + n * 0.07);
-  out.weed = smoothstep(0.08, 0.42, n) * 0.55 * smoothstep(-70, -40, y);
-  out.dark = smoothstep(-66, -92, y) * 0.75;
-  out.sand = (1 - rock) * (1 - out.dark);
-  out.rock = rock * (1 - out.dark);
-  out.c.copy(SAND).lerp(ROCK, rock).lerp(WEED, out.weed).lerp(DARK, out.dark);
-}
-
 export class Terrain {
   readonly mesh: Mesh;
   private readonly grid = new Float32Array((RES + 1) * (RES + 1));
@@ -72,10 +59,16 @@ export class Terrain {
     g.setIndex(idx);
     g.computeVertexNormals();
     const nrm = g.getAttribute('normal');
-    const tint = { c: new Color(), sand: 0, rock: 0, weed: 0, dark: 0 };
+    const sand = new Color(0xc9b48a), rock = new Color(0x55616a), weed = new Color(0x4f7a52), dark = new Color(0x3d5360);
+    const t = new Color();
     for (let k = 0; k < nrm.count; k++) {
-      floorTint(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2], 1 - nrm.getY(k), tint);
-      col.push(tint.c.r, tint.c.g, tint.c.b);
+      const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2];
+      const slope = 1 - nrm.getY(k);
+      const n = fbm3(x * 0.035, 7, z * 0.035, 3);
+      t.copy(sand).lerp(rock, smoothstep(0.05, 0.2, slope + n * 0.07));
+      t.lerp(weed, smoothstep(0.08, 0.42, n) * 0.55 * smoothstep(-70, -40, y));
+      t.lerp(dark, smoothstep(-66, -92, y) * 0.75);
+      col.push(t.r, t.g, t.b);
     }
     g.setAttribute('color', new Float32BufferAttribute(col, 3));
 

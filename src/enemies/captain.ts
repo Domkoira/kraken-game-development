@@ -17,8 +17,6 @@ const D = new Vector3();
 const A = new Vector3();
 const B = new Vector3();
 const V = new Vector3();
-/** Straight out from the gun being fired. Its own, because looking for friends in the line of fire uses all the others. */
-const ABEAM = new Vector3();
 
 export class Captain {
   private orbit = rng.sign();
@@ -134,18 +132,12 @@ export class Captain {
     const err = angleDelta(yaw, Math.atan2(D.x, D.z));
     s.rudder = clamp(err * 1.7, -1, 1) * (this.entering ? 1.4 : 1);
     if (Math.abs(err) > 1.5 && !this.entering) s.throttle *= 0.62;
-    if (s.astray > 0) {
-      // The wheel spins as it likes.
-      s.rudder = 0.75 * this.orbit;
-      s.throttle *= 0.6;
-      s.boost = 1;
-    }
   }
 
   /** Port or starboard battery, fired in a ripple from bow to stern. */
   private broadside(): void {
     const s = this.ship, c = s.cls, { ctx } = this;
-    if (s.up.y < 0.7 || s.hands <= 0 || s.startled > 0) return;
+    if (s.up.y < 0.7 || s.hands <= 0) return;
     A.subVectors(ctx.kraken.center(B), s.pos);
     const d = Math.hypot(A.x, A.z);
     if (d > c.range) return;
@@ -166,7 +158,7 @@ export class Captain {
         continue;
       }
       batt.forEach((g, k) => (g.lit = 0.5 + k * rng.range(0.07, 0.13)));
-      this.ready[i] = (c.reload * ctx.tuning.reload * rng.range(0.88, 1.18)) / (0.4 + 0.6 * s.morale) * (s.master ? 1 : s.astray > 0 ? 1.7 : 1.25) * (c.boss && s.hp < s.maxHp * 0.35 ? 0.72 : 1);
+      this.ready[i] = (c.reload * ctx.tuning.reload * rng.range(0.88, 1.18)) / (0.4 + 0.6 * s.morale) * (c.boss && s.hp < s.maxHp * 0.35 ? 0.72 : 1);
       ctx.events.emit('volleyWarn', { pos: s.pos.clone(), big: c.length > 40 });
     }
   }
@@ -181,16 +173,16 @@ export class Captain {
     if (muzzle.y < seaHeight(muzzle.x, muzzle.z) || s.up.y < 0.55) return;
     this.solve(muzzle, D);
     // Guns only traverse so far.
-    ABEAM.copy(s.right).multiplyScalar(-g.side);
-    const t = D.dot(ABEAM);
-    if (t < 0.45) D.addScaledVector(ABEAM, 0.55 - t).normalize();
+    A.copy(s.right).multiplyScalar(-g.side);
+    const t = D.dot(A);
+    if (t < 0.45) D.addScaledVector(A, 0.55 - t).normalize();
     if (this.blocked(muzzle, D) && rng.chance(0.65)) return;
     const big = s.cls.length > 40;
     V.copy(D).multiplyScalar(BALL_SPEED).addScaledVector(s.vel, 0.7);
     ctx.shots.ball(muzzle, V, s.cls.shot, s);
     g.recoil = 1;
     ctx.fx.muzzle(muzzle, D, big);
-    s.body.addImpulseAt(ABEAM.multiplyScalar(-s.cls.mass * 0.05), muzzle);
+    s.body.addImpulseAt(A.multiplyScalar(-s.cls.mass * 0.05), muzzle);
     ctx.events.emit('cannonFire', { pos: muzzle, dir: D.clone(), big });
   }
 
@@ -258,7 +250,7 @@ export class Captain {
   private mortar(dt: number): void {
     const s = this.ship, { ctx } = this;
     this.mortarT -= dt;
-    if (this.mortarT > 0 || !ctx.awareness.visible || s.held || s.startled > 0 || !s.parts.mortar || s.up.y < 0.75) return;
+    if (this.mortarT > 0 || !ctx.awareness.visible || s.held || !s.parts.mortar || s.up.y < 0.75) return;
     const enraged = s.hp < s.maxHp * 0.66;
     this.mortarT = (enraged ? 5.6 : 8) * ctx.tuning.reload;
     const from = s.pieces[0].world(A.copy(s.parts.mortar).setY(s.parts.mortar.y + 2), new Vector3());

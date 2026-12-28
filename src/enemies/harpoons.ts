@@ -5,7 +5,7 @@
  */
 import { BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
 import type { Ctx } from '../core/context';
-import { basisFromForwardUp, clamp, closestApproach, closestOnSegment, damp, interceptTime, rng, saturate, segDistance, UP } from '../core/math';
+import { basisFromForwardUp, clamp, closestOnSegment, damp, interceptTime, rng, saturate, UP } from '../core/math';
 import { inMedium } from '../render/medium';
 import { seaHeight } from '../world/waves';
 import { KRAKEN_MASS } from './fleet';
@@ -24,8 +24,7 @@ export interface Launcher {
   ship: Ship;
   mount: Vector3;
   bow: boolean;
-  /** Ready, taking aim, in flight, in your flesh, caught by an arm, on its way back to its owners, being hauled in. */
-  state: 'idle' | 'warn' | 'fly' | 'stuck' | 'caught' | 'back' | 'reel';
+  state: 'idle' | 'warn' | 'fly' | 'stuck' | 'reel';
   t: number;
   cd: number;
   /** Direction the ballista points, world space. */
@@ -49,7 +48,6 @@ const D = new Vector3();
 const Q = new Quaternion();
 const M = new Matrix4();
 const ONE = new Vector3(1, 1, 1);
-const near = [0];
 let nextId = 1;
 
 export class Harpoons {
@@ -116,7 +114,7 @@ export class Harpoons {
   private ready(h: Launcher): boolean {
     const { awareness: aw, kraken, vitals } = this.ctx;
     const s = h.ship;
-    if (!aw.visible || vitals.dead || s.up.y < 0.72 || s.hands <= 0 || s.held || s.startled > 0 || kraken.body.depth > 15) return false;
+    if (!aw.visible || vitals.dead || s.up.y < 0.72 || s.hands <= 0 || s.held || kraken.body.depth > 15) return false;
     A.subVectors(kraken.body.pos, h.base);
     const d = A.length();
     if (d < 16 || d > s.cls.range) return false;
@@ -175,12 +173,6 @@ export class Harpoons {
           break;
         case 'stuck':
           this.tether(h, dt);
-          break;
-        case 'caught':
-          this.haul(h, dt);
-          break;
-        case 'back':
-          this.home(h, dt);
           break;
         case 'reel':
           h.head.lerp(h.base, 1 - Math.exp(-3.2 * dt));
@@ -303,106 +295,6 @@ export class Harpoons {
     if (ctx.kraken.limp || h.hold <= 0 || h.t > 11) this.free(h, false);
   }
 
-  // ---------------------------------------------------------------- caught
-
-  /** Seconds until this harpoon comes nearest to the Kraken, or -1 if it will miss by more than `miss` metres. */
-  approach(h: Launcher, miss: number): number {
-    if (h.state !== 'fly') return -1;
-    const { kraken } = this.ctx;
-    const t = closestApproach(h.head, h.vel, kraken.center(A), kraken.body.vel, near);
-    return t < 0 || near[0] > miss ? -1 : t;
-  }
-
-  /** An arm has it by the shaft. The rope still runs to the ship. */
-  seize(h: Launcher): void {
-    h.state = 'caught';
-    h.t = 0;
-    h.hold = 1;
-    h.strain = 0;
-    h.vel.set(0, 0, 0);
-    h.rest = h.base.distanceTo(h.head) + 1.5;
-  }
-
-  /** A caught rope is a leash with a ship on the end of it. Her crew will hack through it when they can. */
-  private haul(h: Launcher, dt: number): void {
-    const { ctx } = this, s = h.ship, k = ctx.kraken.body;
-    A.subVectors(h.head, h.base);
-    const d = A.length();
-    A.multiplyScalar(1 / Math.max(d, 0.1));
-    const stretch = d - h.rest;
-    h.strain = damp(h.strain, saturate(stretch / 5), 12, dt);
-    if (stretch > 0) {
-      const f = Math.min(stretch * 190, ctx.stats.gripForce * 1.5);
-      s.body.addForceAt(B.copy(A).multiplyScalar(f), h.base);
-      k.vel.addScaledVector(A, (-f / KRAKEN_MASS) * 0.7 * dt);
-      s.sinceHit = 0;
-    } else h.rest = Math.max(d, h.rest - 9 * dt);
-    h.hold -= (dt / 9) * (0.25 + 0.75 * s.morale) * ctx.stats.gripDrain * (1 + h.strain);
-    if (h.hold <= 0) this.free(h, false);
-  }
-
-  /** One great heave on the line: she is dragged over by her own gun, and the mounting goes over the side. */
-  yank(h: Launcher): void {
-    const { ctx } = this, s = h.ship;
-    A.subVectors(h.head, h.base);
-    A.y *= 0.35;
-    A.normalize();
-    s.body.addImpulseAt(B.copy(A).multiplyScalar(s.cls.mass * 9 * Math.min(1.6, Math.sqrt(170 / s.cls.mass))), C.copy(h.base).setY(h.base.y + 2));
-    const at = h.base.clone(), dir = A.clone();
-    s.hit({ pos: at, dir, amount: 34 + ctx.stats.gripLevel * 8, impulse: 0, method: 'crush', heavy: true });
-    ctx.crew.blast(s, at, dir, 11, 1);
-    ctx.fx.woodBurst(at, UP, 1.4);
-    ctx.debris.toss('timber', at, dir.clone().multiplyScalar(16).setY(11), 0.75);
-    ctx.fx.shake(0.35, at);
-    ctx.events.emit('shipCreak', { pos: at.clone(), power: 1 });
-    ctx.events.emit('harpoonBreak', { pos: at.clone(), counter: true });
-    const i = this.all.indexOf(h);
-    if (i >= 0) this.all.splice(i, 1);
-    h.state = 'reel';
-  }
-
-  /** Opened the grip on it: the rope takes it home. */
-  let(h: Launcher): void {
-    if (h.state === 'caught') this.free(h, false);
-  }
-
-  /** Thrown back at whoever sent it. */
-  hurl(h: Launcher, vel: Vector3): void {
-    h.state = 'back';
-    h.t = 0;
-    h.vel.copy(vel);
-    h.prev.copy(h.head);
-  }
-
-  private home(h: Launcher, dt: number): void {
-    const { ctx } = this;
-    h.prev.copy(h.head);
-    const wet = h.head.y < seaHeight(h.head.x, h.head.z);
-    if (wet) h.vel.multiplyScalar(Math.exp(-0.5 * dt));
-    else h.vel.y -= 7 * dt;
-    h.head.addScaledVector(h.vel, dt);
-    h.aim.copy(h.vel).normalize();
-    if (wet) ctx.fx.bubbles(h.head, 1, 0.4);
-    const beast = ctx.mosas.sweep(h.prev, h.head, 0.5);
-    if (beast) {
-      ctx.mosas.hurt(beast, 60 * ctx.stats.throwPower, h.head.clone(), h.aim.clone(), 'reflect', 60);
-      this.snap(h, false);
-      return;
-    }
-    for (const s of ctx.fleet.ships) {
-      if (!s.solid || s.gap(h.head) > 5 || !s.sweep(h.prev, h.head, 0.4, A)) continue;
-      const at = A.clone(), dir = h.aim.clone();
-      s.hit({ pos: at, dir, amount: 52 * ctx.stats.throwPower * ctx.stats.reflectPower, impulse: 260, method: 'reflect', heavy: true });
-      ctx.fx.woodBurst(at, dir.clone().negate(), 1.5);
-      ctx.fx.shake(0.3, at);
-      ctx.hitstop(0.05);
-      ctx.events.emit('strikeHit', { pos: at, heavy: true, kind: 'ship', damage: 52, ambush: false });
-      this.snap(h, false);
-      return;
-    }
-    if (h.t > 2.2 || h.head.y < ctx.world.terrain.height(h.head.x, h.head.z)) this.snap(h, false);
-  }
-
   /** Struggle inputs: dodge and repeated E. */
   struggle(amount: number): void {
     for (const h of this.all) {
@@ -440,7 +332,7 @@ export class Harpoons {
   }
 
   freeAll(): void {
-    for (const h of this.all) if (h.state === 'stuck' || h.state === 'fly' || h.state === 'caught') this.free(h, true);
+    for (const h of this.all) if (h.state === 'stuck' || h.state === 'fly') this.free(h, true);
   }
 
   private free(h: Launcher, counter: boolean): void {
@@ -487,11 +379,8 @@ export class Harpoons {
       } else if (!loaded) {
         width = 0.13;
         r = 0.36; g = 0.28; b = 0.17; a = h.state === 'reel' ? saturate(1 - h.t / 1.2) : 1;
-        const taut = h.state === 'stuck' || h.state === 'caught';
-        sag = taut ? (1 - h.strain) * 3.2 : h.state === 'reel' ? 4 : 1.6;
-        if (h.strain > 0.5 && taut) { r += 0.5; g += 0.2; }
-        // On its way home it leaves the rope behind.
-        if (h.state === 'back') a = 0;
+        sag = h.state === 'stuck' ? (1 - h.strain) * 3.2 : h.state === 'reel' ? 4 : 1.6;
+        if (h.strain > 0.5 && h.state === 'stuck') { r += 0.5; g += 0.2; }
         A.copy(h.head);
       }
       if (a > 0) {
@@ -517,3 +406,19 @@ export class Harpoons {
 const Q2 = new Vector3();
 /** Widen thin lines with distance so they never drop below a pixel. */
 const Q2w = (p: Vector3, eye: Vector3): number => p.distanceTo(eye) * 0.012;
+
+/** Shortest distance between two segments. */
+export function segDistance(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3): number {
+  const d1x = q1.x - p1.x, d1y = q1.y - p1.y, d1z = q1.z - p1.z;
+  const d2x = q2.x - p2.x, d2y = q2.y - p2.y, d2z = q2.z - p2.z;
+  const rx = p1.x - p2.x, ry = p1.y - p2.y, rz = p1.z - p2.z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z, e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+  const c = d1x * rx + d1y * ry + d1z * rz, b = d1x * d2x + d1y * d2y + d1z * d2z;
+  const den = a * e - b * b;
+  let s = den > 1e-6 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+  let t = e > 1e-6 ? (b * s + f) / e : 0;
+  if (t < 0) { t = 0; s = a > 1e-6 ? clamp(-c / a, 0, 1) : 0; }
+  else if (t > 1) { t = 1; s = a > 1e-6 ? clamp((b - c) / a, 0, 1) : 0; }
+  return Math.hypot(rx + d1x * s - d2x * t, ry + d1y * s - d2y * t, rz + d1z * s - d2z * t);
+}

@@ -5,32 +5,21 @@
  */
 import {
   BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DoubleSide, DynamicDrawUsage,
-  Float32BufferAttribute, FrontSide, Group, InstancedMesh, LatheGeometry, Mesh, MeshDepthMaterial, MeshStandardMaterial,
-  Quaternion, SphereGeometry, Vector2, Vector3, Vector4,
+  Float32BufferAttribute, FrontSide, Group, InstancedMesh, LatheGeometry, Mesh, MeshStandardMaterial,
+  type Quaternion, SphereGeometry, Vector2, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fbm3 } from '../core/noise';
 import { clamp, DEG, lerp, smoothstep, TAU } from '../core/math';
 import { inMedium, NOISE_GLSL } from '../render/medium';
-import { ROOT_R, ROOT_Y } from './poses';
 import { NODES, type Tentacle } from './tentacle';
 
 const SUB = 2;
 const RINGS = (NODES - 1) * SUB + 1;
 const SEGS = 10;
-/** Pairs of suckers on each arm, one at every node: the first and the last ring that carry them. */
-const SUCK_FROM = 3, SUCK_TO = RINGS - 4;
-/** More rings close each arm at the root, so that it leaves the head as a shoulder and not as a cut pipe: [how far in, how wide], in root radii. */
-const SHOULDER = [[0.52, 0.86], [0.86, 0.52], [1, 0.06]] as const;
-const ROWS = RINGS + SHOULDER.length;
-/** How many rings of an arm swell and take the light of the head they grow from. */
-const COLLAR = 6;
-const SUCKERS = Math.floor((SUCK_TO - SUCK_FROM) / SUB) + 1;
+const SUCKERS = 17;
 const WEB_K = 6;
 const WEB_M = 5;
-
-/** Where the siphon opens, on the body's midline: height and distance to the front. */
-const LIP = [-0.1, -4.05] as const;
 
 /** Mantle silhouette: [height along the axis, radius]. */
 const PROFILE: [number, number][] = [
@@ -51,9 +40,6 @@ function profile(y: number): number {
   }
   return P[P.length - 1][1];
 }
-
-/** The same silhouette from 3 m below the middle of the head to 3 m above it, every 10 cm. */
-const CHEEK = Float32Array.from({ length: 61 }, (_, i) => profile(-3 + i * 0.1));
 
 /** A funnel of flesh with rings of teeth that point the way things go. Its mouth is at y = 0, facing -Y. */
 function gullet(): BufferGeometry {
@@ -83,62 +69,12 @@ function gullet(): BufferGeometry {
   return mergeGeometries(parts.map((g) => g.index ? g.toNonIndexed() : g));
 }
 
-/** One eye in its socket: where that is on a head held straight, and which way round it faces. */
-interface Eye {
-  group: Group;
-  at: Vector3;
-  side: number;
-  upper: Mesh;
-  under: Mesh;
-  look: Vector3;
-}
-
-/**
- * The head turns on the ring of arms, and tips on it like something on a thick neck: all of it at the eyes, and less
- * of it further up, where the mantle only follows. In the shader for the skin, and here for the eyes.
- */
-const HEAD_GLSL = /* glsl */ `
-uniform vec2 uHead;
-void kHead(inout vec3 p, inout vec3 n) {
-  float a = clamp(p.y + 1.9, 0.0, 2.5), c = clamp(p.y - 1.8, 0.0, 2.4);
-  float tip = uHead.y * (a / 2.5 - 0.65 * c / 2.4), yaw = uHead.x * (a / 2.5 - 0.35 * c / 2.4);
-  float on = uHead.y * (a * a / 5.0 + clamp(p.y - 0.6, 0.0, 1.2) + c - 0.65 * c * c / 4.8 + 0.35 * max(p.y - 4.2, 0.0));
-  float s = sin(tip), k = cos(tip), sy = sin(yaw), ky = cos(yaw);
-  p = vec3(p.x, p.y - p.z * s, p.z * k + on);
-  n = vec3(n.x, n.y * k - n.z * s, n.y * s + n.z * k);
-  p.xz = vec2(p.x * ky + p.z * sy, p.z * ky - p.x * sy);
-  n.xz = vec2(n.x * ky + n.z * sy, n.z * ky - n.x * sy);
-}`;
-function headAt(p: Vector3, turn: number, nod: number): void {
-  const a = clamp(p.y + 1.9, 0, 2.5), tip = nod * (a / 2.5), yaw = turn * (a / 2.5);
-  const on = nod * ((a * a) / 5 + clamp(p.y - 0.6, 0, 1.2)), y = p.y - p.z * Math.sin(tip), z = p.z * Math.cos(tip) + on;
-  const s = Math.sin(yaw), k = Math.cos(yaw);
-  p.set(p.x * k + z * s, y, z * k - p.x * s);
-}
-/** The siphon at the back of the head widens and narrows as she breathes, and swings round to push her the way she wants to go. */
-const JET_GLSL = /* glsl */ `
-attribute float aJet; uniform vec3 uJet;
-void kJet(inout vec3 p) {
-  float j = aJet * aJet;
-  p = mix(p, vec3(0.0, ${LIP[0].toFixed(2)}, ${LIP[1].toFixed(2)}), -uJet.z * j) + vec3(uJet.xy, 0.0) * j;
-}`;
-/** How much of the head's turn the eyes are carried along with. */
-const EYE_K = 0.94;
-const Q = new Quaternion();
-
 export class KrakenModel {
   readonly root = new Group();
   /** Follows the body's position and orientation. */
   readonly body = new Group();
   readonly skin = {
     uCamo: { value: 0 },
-    /** Disguise: how far the skin has turned, then what it copies. See `Cover`. */
-    uCloak: { value: 0 },
-    uGround: { value: new Vector4(1, 0, 0, 0) },
-    uHide: { value: new Color(0x888888) },
-    uMottle: { value: new Color(0x444444) },
-    uGrowth: { value: new Color(0x4f7a52) },
-    uMoss: { value: 0 },
     uPale: { value: 0 },
     uGlow: { value: 0 },
     uCharge: { value: 0 },
@@ -151,44 +87,37 @@ export class KrakenModel {
     uHeat: { value: 0 },
     uGulp: { value: 0 },
     uGape: { value: 0 },
-    /** A beat of a new heart rolling out along the arms: how far it has got, in metres, and how strong it is. */
-    uMend: { value: new Vector2() },
-    /** How far the head is turned on the body, and how far it is tipped forward. Radians. */
-    uHead: { value: new Vector2() },
-    /** The siphon: how far its mouth has swung sideways and up, in metres, and how much wider it is than at rest. */
-    uJet: { value: new Vector3() },
   };
+  readonly eyeMat: MeshStandardMaterial;
   private readonly jaws: Mesh[];
   private readonly throat: Mesh;
   /** How wide it gapes, how hot it is inside. */
   private readonly mawU = { uMaw: { value: new Vector2() } };
-  private readonly eyeU = { uEye: { value: 1 }, uRage: { value: 0 } };
-  private readonly eyes: Eye[] = [];
+  private readonly eyeU = { uEye: { value: 1 }, uLook: { value: new Vector3() }, uRage: { value: 0 } };
   private readonly armGeo = new BufferGeometry();
   private readonly suckers: InstancedMesh;
   private readonly webGeo = new BufferGeometry();
   private readonly flashAttr: BufferAttribute;
 
   constructor(private readonly arms: readonly Tentacle[]) {
-    const loose = this.skinMaterial('loose');
-    const hide = new Mesh(mergeGeometries([mantleGeometry(), siphonGeometry(), finGeometry()]), this.skinMaterial('body'));
-    // The shadow has to bend the way the body does.
-    const shade = new MeshDepthMaterial();
-    shade.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, this.skin);
-      s.vertexShader = s.vertexShader
-        .replace('#include <common>', `#include <common>\n${HEAD_GLSL}\n${JET_GLSL}\nuniform vec3 uBend;`)
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\n{ vec3 hn = vec3(0.0); kJet(transformed); kHead(transformed, hn); float up = max(transformed.y - 1.6, 0.0) / 10.0; transformed += uBend * up * up; }');
-    };
-    shade.customProgramCacheKey = () => 'kraken-shade';
-    hide.customDepthMaterial = shade;
-    hide.castShadow = true;
-    hide.receiveShadow = true;
-    this.body.add(hide);
+    const skin = this.skinMaterial(false);
+    const thin = this.skinMaterial(true);
+    const mantle = new Mesh(mantleGeometry(), skin);
+    const fins = new Mesh(finGeometry(), thin);
+    const siphon = new CylinderGeometry(0.62, 0.95, 2.1, 12, 3, true);
+    siphon.rotateX(-2.35);
+    siphon.translate(0, 1.1, -3.1);
+    skinAttrs(siphon, 0.25);
+    const siphonMesh = new Mesh(siphon, thin);
+    for (const m of [mantle, fins, siphonMesh]) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+    this.body.add(mantle, fins, siphonMesh);
 
-    const ball = (uLook: { value: Vector3 }): MeshStandardMaterial => inMedium(new MeshStandardMaterial({ roughness: 0.12, metalness: 0 }), {
+    this.eyeMat = inMedium(new MeshStandardMaterial({ roughness: 0.12, metalness: 0 }), {
       key: 'eye',
-      uniforms: { ...this.eyeU, uLook },
+      uniforms: this.eyeU,
       vPars: `varying vec3 vEye;`,
       vPos: `vEye = position;`,
       fPars: `varying vec3 vEye; uniform float uEye, uRage; uniform vec3 uLook;`,
@@ -196,11 +125,11 @@ export class KrakenModel {
         vec3 en = normalize(vEye);
         vec2 ep = en.xy - uLook.xy;
         float er = length(ep);
-        float ea = atan(ep.y, ep.x + 1e-6);
+        float ea = atan(ep.y, ep.x);
         float fib = 0.66 + 0.34 * sin(ea * 41.0 + sin(ea * 9.0) * 2.0);
         // Horizontal, slightly W-shaped pupil: unmistakably cephalopod.
-        float pup = (1.0 - smoothstep(-0.05, 0.05, max(abs(ep.y + 0.045 * cos(ep.x * 13.0)) - 0.17 * uLook.z, abs(ep.x) - 0.56)));
-        float iris = (1.0 - smoothstep(0.8, 0.9, er)) * step(0.0, en.z);
+        float pup = smoothstep(0.05, -0.05, max(abs(ep.y + 0.045 * cos(ep.x * 13.0)) - 0.17, abs(ep.x) - 0.56));
+        float iris = smoothstep(0.9, 0.8, er) * step(0.0, en.z);
         vec3 inner = mix(vec3(1.0, 0.70, 0.16), vec3(1.0, 0.22, 0.05), uRage);
         vec3 outer = mix(vec3(0.72, 0.16, 0.02), vec3(0.62, 0.02, 0.02), uRage);
         vec3 gold = mix(inner, outer, smoothstep(0.18, 0.78, er)) * mix(1.0, fib, smoothstep(0.2, 0.45, er));
@@ -215,9 +144,8 @@ export class KrakenModel {
       const r = profile(0.45) * 0.86;
       g.position.set(-Math.sin(a) * r, 0.45, Math.cos(a) * r);
       g.rotation.y = -a;
-      const uLook = { value: new Vector3(0, 0, 1) };
-      const orb = new Mesh(eyeGeo, ball(uLook));
-      orb.scale.setScalar(1.22);
+      const ball = new Mesh(eyeGeo, this.eyeMat);
+      ball.scale.setScalar(1.22);
       // A heavy, slanted upper lid gives the face its scowl.
       const lid = new SphereGeometry(1.36, 24, 12, 0, TAU, 0, Math.PI * 0.4);
       lid.rotateX(0.06);
@@ -225,13 +153,11 @@ export class KrakenModel {
       skinAttrs(lid, 0.05);
       const lower = new SphereGeometry(1.34, 24, 8, 0, TAU, Math.PI * 0.76, Math.PI * 0.24);
       skinAttrs(lower, 0.4);
-      const upper = new Mesh(lid, loose), under = new Mesh(lower, loose);
-      g.add(orb, upper, under);
+      g.add(ball, new Mesh(lid, thin), new Mesh(lower, thin));
       this.body.add(g);
-      this.eyes.push({ group: g, at: g.position.clone(), side: a, upper, under, look: uLook.value });
     }
     // Beak: two hinged halves over a throat that lights up when there is iron in it.
-    const horn = inMedium(new MeshStandardMaterial({ color: 0x6e5646, roughness: 0.38 }), { key: 'plain' });
+    const horn = inMedium(new MeshStandardMaterial({ color: 0x171013, roughness: 0.3 }), { key: 'plain' });
     this.jaws = [
       new Mesh(new ConeGeometry(0.85, 1.9, 9).rotateX(Math.PI).translate(0, -1.0, 0.1), horn),
       new Mesh(new ConeGeometry(0.72, 1.4, 9).rotateX(Math.PI * 0.93).translate(0, -0.75, -0.1), horn),
@@ -244,50 +170,44 @@ export class KrakenModel {
       vPars: 'varying float vDeep;',
       vPos: 'vDeep = clamp(position.y / 1.9, 0.0, 1.0);',
       fPars: 'varying float vDeep; uniform vec2 uMaw;',
-      fEmissive: `float deep = clamp(vDeep, 0.0, 1.0);
-        totalEmissiveRadiance += diffuseColor.rgb * uMaw.x * 0.16 * (1.0 - deep);
-        totalEmissiveRadiance += vec3(1.0, 0.25, 0.035) * uMaw.y * (0.12 + 3.2 * deep * deep);`,
+      fEmissive: `totalEmissiveRadiance += diffuseColor.rgb * uMaw.x * 0.16 * (1.0 - vDeep);
+        totalEmissiveRadiance += vec3(1.0, 0.25, 0.035) * uMaw.y * (0.12 + 3.2 * vDeep * vDeep);`,
     }));
     this.throat.position.set(0, -2.75, 0);
     this.body.add(...this.jaws, this.throat);
 
     // Arms: one dynamic mesh for all eight.
-    const vpr = SEGS, nv = arms.length * ROWS * vpr;
+    const vpr = SEGS, nv = arms.length * RINGS * vpr;
     this.armGeo.setAttribute('position', dyn(new Float32Array(nv * 3), 3));
     this.armGeo.setAttribute('normal', dyn(new Float32Array(nv * 3), 3));
     const skinA = new Float32Array(nv * 4);
     this.flashAttr = dyn(new Float32Array(nv), 1);
     this.armGeo.setAttribute('aFlash', this.flashAttr);
     const idx: number[] = [];
-    const { tan, nrm, bin, v } = KrakenModel;
     for (let a = 0; a < arms.length; a++) {
-      const L = arms[a].length, sa = Math.sin(arms[a].angle), ca = Math.cos(arms[a].angle);
-      // The markings run on from the head: an arm at rest starts with the ones the head would have had there.
-      tan.set(-sa * 0.75, -0.66, ca * 0.75).normalize();
-      nrm.set(sa, -0.55, -ca).addScaledVector(tan, -nrm.dot(tan)).normalize();
-      bin.crossVectors(tan, nrm);
-      for (let r = 0; r < ROWS; r++) {
-        const s = r / (RINGS - 1), sh = SHOULDER[r - RINGS];
-        // Further out they are drawn along the arm.
-        const far = sh ? -sh[0] : s * L * 0.62 + 0.76 * (1 - Math.exp(-s * L * 0.5));
-        const rad = sh ? 1.1 * sh[1] : lerp(1.1, 0.35, Math.sqrt(s));
+      const L = arms[a].length;
+      for (let r = 0; r < RINGS; r++) {
+        const s = r / (RINGS - 1);
         for (let j = 0; j < vpr; j++) {
           const th = (j / vpr) * TAU;
-          const p = (a * ROWS + r) * vpr, k = (p + j) * 4;
-          v.set(-sa * ROOT_R, ROOT_Y, ca * ROOT_R).addScaledVector(tan, far)
-            .addScaledVector(nrm, Math.cos(th) * rad).addScaledVector(bin, Math.sin(th) * rad).toArray(skinA, k);
-          // j = 0 faces the suckers. Never above 1, which would make it a fin.
-          skinA[k + 3] = smoothstep(0.15, 0.95, Math.cos(th)) * 0.999;
-          if (r === RINGS - 1) continue;
-          // Each ring joins the next one out: the first of the shoulder joins the first of the arm.
-          const out = (a * ROWS + (r === RINGS ? 0 : sh ? r - 1 : r + 1)) * vpr, jn = (j + 1) % vpr;
-          idx.push(p + j, p + jn, out + j, p + jn, out + jn, out + j);
+          const k = (a * RINGS * vpr + r * vpr + j) * 4;
+          const rad = lerp(0.95, 0.35, s);
+          skinA[k] = Math.sin(th) * rad + a * 11.3;
+          skinA[k + 1] = -s * L * 0.62;
+          skinA[k + 2] = Math.cos(th) * rad;
+          // j = 0 faces the suckers.
+          skinA[k + 3] = smoothstep(0.15, 0.95, Math.cos(th)) + 0.0001;
+          if (r < RINGS - 1) {
+            const p = a * RINGS * vpr + r * vpr;
+            const q = p + ((j + 1) % vpr);
+            idx.push(p + j, q, p + j + vpr, q, q + vpr, p + j + vpr);
+          }
         }
       }
     }
     this.armGeo.setAttribute('aSkin', new BufferAttribute(skinA, 4));
     this.armGeo.setIndex(idx);
-    const armMesh = new Mesh(this.armGeo, this.skinMaterial('arm'));
+    const armMesh = new Mesh(this.armGeo, this.skinMaterial(false, true));
     armMesh.frustumCulled = false;
     armMesh.castShadow = true;
     armMesh.receiveShadow = true;
@@ -306,8 +226,8 @@ export class KrakenModel {
     this.suckers = new InstancedMesh(
       cup,
       inMedium(new MeshStandardMaterial({ vertexColors: true, roughness: 0.4, side: DoubleSide }), {
-        key: 'sucker', uniforms: this.skin, fPars: `uniform float uCamo, uPale, uGlow, uCharge, uCloak; uniform vec3 uHide;`,
-        fColor: `diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.55, uCamo), uHide * 0.85, uCloak * 0.88);`,
+        key: 'sucker', uniforms: this.skin, fPars: `uniform float uCamo, uPale, uGlow, uCharge;`,
+        fColor: `diffuseColor.rgb *= mix(1.0, 0.55, uCamo);`,
         fEmissive: `totalEmissiveRadiance += vec3(0.16, 0.9, 0.8) * (uCharge * 1.5 + uGlow * 0.12) + diffuseColor.rgb * 0.06;`,
       }),
       arms.length * SUCKERS * 2,
@@ -331,58 +251,38 @@ export class KrakenModel {
     }
     this.webGeo.setAttribute('aSkin', new BufferAttribute(wskin, 4));
     this.webGeo.setIndex(widx);
-    const web = new Mesh(this.webGeo, loose);
+    const web = new Mesh(this.webGeo, thin);
     web.frustumCulled = false;
     web.receiveShadow = true;
 
     this.root.add(this.body, armMesh, this.suckers, web);
   }
 
-  /**
-   * One hide for all of her. `body` is everything from the head up, a closed skin that bends, breathes and flutters at the
-   * fins. `loose` is for thin things that hang between other parts, and so neither turn nor bend with the head: lids, webs.
-   */
-  private skinMaterial(part: 'body' | 'arm' | 'loose'): MeshStandardMaterial {
-    const arm = part === 'arm', loose = part === 'loose';
-    return inMedium(new MeshStandardMaterial({ roughness: 0.42, metalness: 0, side: loose ? DoubleSide : FrontSide }), {
-      key: `skin-${part}`,
-      uniforms: loose ? { ...this.skin, uHead: { value: new Vector2() }, uBend: { value: new Vector3() } } : this.skin,
-      vPars: `attribute vec4 aSkin; varying vec4 vSkin; uniform vec3 uBend; uniform float uFlap, uBreath, uHeat, uGulp; ${arm ? 'attribute float aFlash; varying float vFlash;' : HEAD_GLSL}${arm || loose ? '' : JET_GLSL}`,
-      vNormal: arm ? undefined : 'vec3 hp = position; kHead(hp, objectNormal);',
+  private skinMaterial(thin: boolean, arm = false): MeshStandardMaterial {
+    return inMedium(new MeshStandardMaterial({ roughness: 0.42, metalness: 0, side: thin ? DoubleSide : FrontSide }), {
+      key: `skin${thin ? 'T' : ''}${arm ? 'A' : ''}`,
+      uniforms: this.skin,
+      vPars: `attribute vec4 aSkin; varying vec4 vSkin; uniform vec3 uBend; uniform float uFlap, uBreath, uHeat, uGulp; ${arm ? 'attribute float aFlash; varying float vFlash;' : ''}`,
       vPos: arm
         ? `vSkin = aSkin; vFlash = aFlash;`
         : /* glsl */ `
           vSkin = aSkin;
           {
             float up = max(transformed.y - 1.6, 0.0) / 10.0;
-            ${loose ? '' : /* glsl */ `
             float br = 1.0 + uBreath * 0.07 * smoothstep(0.05, 0.4, up) * (1.0 - smoothstep(0.55, 1.0, up));
-            float gulp = (position.y - uGulp) * 0.5;
-            br *= 1.0 + 0.2 * uHeat * exp(-gulp * gulp);
-            // From the hinge of a fin, 0, to its hem, 1.
-            float fw = max(aSkin.w - 1.0, 0.0);
-            transformed.xz *= mix(br, 1.0, 0.7 * fw);
-            transformed.z += sin(uTime * 3.4 - position.y * 0.75) * fw * fw * (0.35 + uFlap * 1.1);`}
-            vec3 hn = vec3(0.0);
-            ${loose ? '' : 'kJet(transformed);'}
-            kHead(transformed, hn);
+            ${thin ? 'float fw = max(aSkin.w - 1.0, 0.0); transformed.z += sin(uTime * 3.4 - position.y * 0.75) * fw * fw * (0.35 + uFlap * 1.1);' : 'transformed.xz *= br * (1.0 + 0.2 * uHeat * exp(-pow((position.y - uGulp) * 0.5, 2.0)));'}
             transformed += uBend * up * up;
           }`,
       fPars: /* glsl */ `
         varying vec4 vSkin; ${arm ? 'varying float vFlash;' : ''}
-        uniform float uCamo, uPale, uGlow, uCharge, uHit, uGuard, uHeat, uGulp, uGape, uCloak, uMoss;
-        uniform vec3 uHide, uMottle, uGrowth;
-        uniform vec4 uGround;
-        uniform vec2 uMend;
+        uniform float uCamo, uPale, uGlow, uCharge, uHit, uGuard, uHeat, uGulp, uGape;
         ${NOISE_GLSL}`,
       fColor: /* glsl */ `
-        ${arm || loose ? '' : 'if (uGape > 0.02 && vSkin.y < -2.2 && length(vSkin.xz) < 0.35 + uGape * 1.3) discard;'}
+        ${arm || thin ? '' : 'if (uGape > 0.02 && vSkin.y < -2.2 && length(vSkin.xz) < 0.35 + uGape * 1.3) discard;'}
         float vent = clamp(vSkin.w > 1.0 ? 0.12 : vSkin.w, 0.0, 1.0);
         float n1 = kFbm(vSkin.xyz * 0.52);
         float n2 = kSpeck(vSkin.xyz * 1.9 + n1 * 1.6);
-        // How much hide one pixel covers. Warts smaller than that can only flicker, so there the skin goes smooth.
-        float grain = max(length(dFdx(vSkin.xyz)), length(dFdy(vSkin.xyz)));
-        float n3 = mix(kSpeck(vSkin.xyz * 5.2), 0.5, smoothstep(0.07, 0.24, grain));
+        float n3 = kSpeck(vSkin.xyz * 5.2);
         vec3 back = mix(vec3(0.35, 0.026, 0.062), vec3(0.105, 0.013, 0.088), smoothstep(0.36, 0.62, n1));
         back = mix(back, vec3(0.56, 0.075, 0.055), smoothstep(0.56, 0.86, n2) * 0.55);
         vec3 belly = mix(vec3(0.60, 0.24, 0.20), vec3(0.42, 0.10, 0.13), n2 * 0.7);
@@ -390,34 +290,19 @@ export class KrakenModel {
         skinCol *= 0.74 + 0.5 * n3;
         // Chromatophores: hidden = ink blue, hurt = blotched pallor, guarding = dark hide.
         skinCol = mix(skinCol, vec3(0.012, 0.05, 0.075) * (0.6 + n2), uCamo * 0.72);
-        float hid = 0.0;
-        if (uCloak > 0.002) {
-          // The change runs over the body like the shadow of a cloud: every patch of skin turns in its own time.
-          float turn = kNoise(vSkin.xyz * 0.19 + 5.0) * 0.6 + n1 * 0.4;
-          hid = smoothstep(turn - 0.17, turn + 0.17, uCloak * 1.36 - 0.17);
-          // Ripples for sand, broken blotches for stone, seams for timber.
-          float ripple = 0.5 + 0.5 * sin(vSkin.y * 2.4 + vSkin.x * 0.7 + n1 * 10.0);
-          float blot = smoothstep(0.40, 0.60, n1 * 0.55 + n2 * 0.45);
-          float seam = smoothstep(0.30, 0.47, abs(fract(vSkin.y * 0.62 + n1 * 0.3) - 0.5));
-          float hollow = dot(uGround, vec4(0.12 + 0.34 * ripple * n3, blot, 0.25 + 0.4 * blot, max(seam, blot * 0.55)));
-          vec3 look = mix(uHide, uMottle, hollow);
-          look = mix(look, uGrowth, uMoss * smoothstep(0.46, 0.66, kNoise(vSkin.xyz * 0.55 + 17.0) * 0.7 + n3 * 0.3));
-          skinCol = mix(skinCol, look * (0.72 + 0.56 * n3), hid * 0.95);
-        }
         skinCol = mix(skinCol, vec3(0.50, 0.36, 0.34) * (0.6 + 0.5 * n2), uPale * smoothstep(0.35, 0.62, n1 + uPale * 0.22) * 0.75);
         skinCol = mix(skinCol, vec3(0.05, 0.016, 0.03) * (0.5 + n2), uGuard * 0.55 * (1.0 - vent));
         diffuseColor.rgb = skinCol;`,
-      fRough: `roughnessFactor = mix(mix(0.34, 0.62, n2) - uGuard * 0.12, 0.95, hid);`,
+      fRough: `roughnessFactor = mix(0.34, 0.62, n2) - uGuard * 0.12;`,
       fNormal: /* glsl */ `
         {
-          // Hiding among stone, the skin raises itself into warts.
-          float bh = n2 * 0.17 + n1 * 0.22 + hid * (uGround.y + uGround.w * 0.6) * (n3 * 0.2 + n2 * 0.16);
+          float bh = n2 * 0.17 + n1 * 0.22;
           vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
           float dhx = dFdx(bh), dhy = dFdy(bh);
           vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
           float det = dot(dpx, r1);
           vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
-          normal = normalize(max(abs(det), 1e-9) * normal - grad * 0.85 * (1.0 - smoothstep(0.06, 0.26, grain)));
+          normal = normalize(abs(det) * normal - grad * 0.85);
         }`,
       fEmissive: /* glsl */ `
         {
@@ -430,27 +315,23 @@ export class KrakenModel {
           vec3 go = vec3(kHash(gi + 1.7), kHash(gi + 5.3), kHash(gi + 9.1)) * 0.5 + 0.25;
           float gd = length(fract(gp) - go);
           float on = step(0.52, kHash(gi + 3.3));
-          float spot = ((1.0 - smoothstep(0.06, 0.17, gd)) + (1.0 - smoothstep(0.0, 0.42, gd)) * 0.16) * on * (1.0 - vent);
+          float spot = (smoothstep(0.17, 0.06, gd) + smoothstep(0.42, 0.0, gd) * 0.16) * on * (1.0 - vent);
           float run = 0.55 + 0.45 * sin(vSkin.y * 1.5 + uTime * (1.5 + uCharge * 15.0));
-          totalEmissiveRadiance += lum * spot * (0.07 + uGlow * 1.15 + uCharge * 4.2 * run) * (1.0 - uCamo * 0.35) * (1.0 - hid * 0.92);
+          totalEmissiveRadiance += lum * spot * (0.07 + uGlow * 1.15 + uCharge * 4.2 * run) * (1.0 - uCamo * 0.35);
           totalEmissiveRadiance += lum * uCharge * uCharge * (0.10 + rim * 0.9);
-          totalEmissiveRadiance += (uWaterShallow * 0.30 + 0.02) * rim * (1.0 - uCamo * 0.6) * (1.0 - hid * 0.7);
+          totalEmissiveRadiance += (uWaterShallow * 0.30 + 0.02) * rim * (1.0 - uCamo * 0.6);
           // Red dies first in deep water; a faint inner light keeps the hide crimson and its form readable.
           float sunk = smoothstep(0.0, 22.0, vKW.w - vKW.y);
           float top = (vec4(normal, 0.0) * viewMatrix).y * 0.5 + 0.5;
-          totalEmissiveRadiance += skinCol * mix(vec3(0.06 + sunk * (0.22 + 0.5 * top)) * (1.0 - uCamo * 0.35), uWaterShallow * sunk * (uGround.y * 0.85 + uGround.w * 0.2), hid);
-          totalEmissiveRadiance += uWaterShallow * sunk * top * top * (0.035 + rim * 0.3) * (1.0 - uCamo * 0.5) * (1.0 - hid * 0.85);
-          totalEmissiveRadiance += vec3(1.0, 0.42, 0.32) * uHit * (0.08 + 0.12 * top * top + rim * 0.75);
-          float roll = (distance(vKW.xyz, uSight) - uMend.x) * 0.3;
-          totalEmissiveRadiance += vec3(1.0, 0.16, 0.07) * uMend.y * exp(-roll * roll) * (0.12 + 0.6 * smoothstep(0.4, 0.7, n1) + rim * 0.6);
+          totalEmissiveRadiance += skinCol * (0.06 + sunk * (0.22 + 0.5 * top)) * (1.0 - uCamo * 0.35);
+          totalEmissiveRadiance += uWaterShallow * sunk * top * top * (0.035 + rim * 0.3) * (1.0 - uCamo * 0.5);
+          totalEmissiveRadiance += vec3(1.0, 0.42, 0.32) * uHit * (0.22 + rim * 0.75);
           ${arm ? '' : /* glsl */ `
           // Iron in the belly, seen through the hide: brightest where the skin is thin between the blotches.
           vec3 mq = vSkin.xyz - vec3(0.0, uGulp, 0.0);
           float vein = smoothstep(0.36, 0.72, n1 + (n3 - 0.5) * 0.12);
           totalEmissiveRadiance += vec3(1.0, 0.24, 0.025) * uHeat * exp(-dot(mq, mq) * 0.058) * (0.5 + 3.7 * vein * vein) * (0.84 + 0.16 * sin(uTime * 7.0 + mq.y));`}
-          ${arm ? 'totalEmissiveRadiance += mix(vec3(1.0, 0.86, 0.7), lum, uGuard) * clamp(vFlash, 0.0, 1.0) * (0.05 + rim * 0.75);' : ''}
-          // Down the siphon it is dark.
-          ${arm || loose ? '' : 'float pit = 1.0 + clamp(vSkin.w, -1.0, 0.0); diffuseColor.rgb *= pit; totalEmissiveRadiance *= pit; roughnessFactor = mix(1.0, roughnessFactor, pit);'}
+          ${arm ? 'totalEmissiveRadiance += mix(vec3(1.0, 0.86, 0.7), lum, uGuard) * min(vFlash, 1.0) * (0.05 + rim * 0.75);' : ''}
         }`,
     });
   }
@@ -466,25 +347,10 @@ export class KrakenModel {
     this.mawU.uMaw.value.set(gape, heat);
   }
 
-  /** Call after `update`: the eyes sit in the head, which has to be where it is going to be drawn. */
-  setEyes(e: { glow: number; rage: number; pupil: number; shut: number; gaze: Vector3 }): void {
-    this.eyeU.uEye.value = e.glow;
-    this.eyeU.uRage.value = e.rage;
-    const { v, w } = KrakenModel, { x: turn, y: nod } = this.skin.uHead.value;
-    w.copy(e.gaze).sub(this.body.position).applyQuaternion(Q.copy(this.body.quaternion).invert());
-    for (const o of this.eyes) {
-      const g = o.group;
-      headAt(g.position.copy(o.at), turn, nod);
-      g.rotation.set(nod * EYE_K, 0, 0);
-      g.rotation.order = 'YXZ';
-      g.rotation.y = turn * EYE_K - o.side;
-      // Each eye finds the same point from where it sits. What is round the back of it, it can only strain toward.
-      v.copy(w).sub(g.position).applyQuaternion(Q.copy(g.quaternion).invert()).normalize();
-      const m = Math.hypot(v.x, v.y) || 1, k = v.z < 0 ? 1 / m : 1;
-      o.look.set(clamp(v.x * k * 0.62, -0.46, 0.46), clamp(v.y * k * 0.62, -0.3, 0.26), e.pupil);
-      o.upper.rotation.x = e.shut * 1.06;
-      o.under.rotation.x = -0.3 * Math.max(0, e.shut);
-    }
+  setEyes(open: number, rage: number, lookX: number, lookY: number): void {
+    this.eyeU.uEye.value = open;
+    this.eyeU.uRage.value = rage;
+    this.eyeU.uLook.value.set(lookX, lookY, 0);
   }
 
   private static readonly tan = new Vector3();
@@ -492,7 +358,6 @@ export class KrakenModel {
   private static readonly bin = new Vector3();
   private static readonly v = new Vector3();
   private static readonly w = new Vector3();
-  private static readonly back = new Quaternion();
 
   /** Rebuild arm, sucker and web geometry from the simulated nodes. */
   update(pos: Vector3, quat: Quaternion): void {
@@ -503,13 +368,14 @@ export class KrakenModel {
     const Fl = this.flashAttr.array as Float32Array;
     const im = this.suckers.instanceMatrix.array as Float32Array;
     const { tan, nrm, bin, v, w } = KrakenModel;
-    const back = KrakenModel.back.copy(quat).invert(), tuck = 1 - this.skin.uGape.value;
     let sk = 0;
     for (let a = 0; a < this.arms.length; a++) {
       const t = this.arms[a];
       const p = t.p;
       // Suckers face the body's underside, i.e. inward and down at the root.
       nrm.set(Math.sin(t.angle), -0.55, -Math.cos(t.angle)).applyQuaternion(quat).normalize();
+      const sEvery = (RINGS - 5) / SUCKERS;
+      let nextS = 3.2;
       for (let r = 0; r < RINGS; r++) {
         const i = Math.min(Math.floor(r / SUB), NODES - 2);
         const h = r / SUB - i;
@@ -532,40 +398,22 @@ export class KrakenModel {
         if (nrm.lengthSq() < 1e-6) nrm.set(1, 0, 0).addScaledVector(tan, -tan.x);
         nrm.normalize();
         bin.crossVectors(tan, nrm);
-        const swell = Math.max(0, 1 - r / COLLAR);
-        const rad = lerp(t.radius[i], t.radius[i + 1], h) * (1 + 0.14 * swell * swell * tuck);
+        const rad = lerp(t.radius[i], t.radius[i + 1], h);
         const end = r === RINGS - 1 ? 0.25 : 1;
         for (let j = 0; j < SEGS; j++) {
           const th = (j / SEGS) * TAU;
           const ct = Math.cos(th), st = Math.sin(th);
           const flat = ct > 0.4 ? 0.86 : 1;
           const nx = nrm.x * ct + bin.x * st, ny = nrm.y * ct + bin.y * st, nz = nrm.z * ct + bin.z * st;
-          const at = (a * ROWS + r) * SEGS + j, k = at * 3;
+          const k = (a * RINGS * SEGS + r * SEGS + j) * 3;
           P[k] = x + nx * rad * flat * end;
           P[k + 1] = y + ny * rad * flat * end;
           P[k + 2] = z + nz * rad * flat * end;
           M[k] = nx; M[k + 1] = ny; M[k + 2] = nz;
-          if (swell > 0 && ct < 0.4) this.fuse(k, Math.min(1, swell * 1.6) * smoothstep(0.4, -0.3, ct), pos, quat, back);
-          Fl[at] = t.flash;
+          Fl[a * RINGS * SEGS + r * SEGS + j] = t.flash;
         }
-        if (r === 0) {
-          // Up into the head and in toward its middle, bent to where the arm comes from. Out of the way of an open mouth.
-          v.set(Math.sin(t.angle) * 0.6, 0.8, -Math.cos(t.angle) * 0.6).applyQuaternion(quat).addScaledVector(tan, -0.7).normalize();
-          for (let m = 0; m < SHOULDER.length; m++) {
-            const wide = SHOULDER[m][1], deep = lerp(-0.3, SHOULDER[m][0], tuck);
-            const cx = x + v.x * deep * rad, cy = y + v.y * deep * rad, cz = z + v.z * deep * rad;
-            for (let j = 0; j < SEGS; j++) {
-              const th = (j / SEGS) * TAU, ct = Math.cos(th), st = Math.sin(th), q = rad * wide * (ct > 0.4 ? 0.86 : 1);
-              const nx = nrm.x * ct + bin.x * st, ny = nrm.y * ct + bin.y * st, nz = nrm.z * ct + bin.z * st;
-              const at = (a * ROWS + RINGS + m) * SEGS + j, k = at * 3;
-              P[k] = cx + nx * q; P[k + 1] = cy + ny * q; P[k + 2] = cz + nz * q;
-              M[k] = nx * wide + v.x * deep; M[k + 1] = ny * wide + v.y * deep; M[k + 2] = nz * wide + v.z * deep;
-              if (ct < 0.4) this.fuse(k, smoothstep(0.4, -0.3, ct), pos, quat, back);
-              Fl[at] = t.flash;
-            }
-          }
-        }
-        if (r >= SUCK_FROM && r <= SUCK_TO && (r - SUCK_FROM) % SUB === 0) {
+        if (r >= nextS && sk < this.suckers.count) {
+          nextS += sEvery;
           for (const e of [-1, 1]) {
             const an = 0.46 * e;
             const ca = Math.cos(an), sa = Math.sin(an);
@@ -583,29 +431,12 @@ export class KrakenModel {
         }
       }
     }
+    this.suckers.count = sk;
     this.suckers.instanceMatrix.needsUpdate = true;
     this.armGeo.getAttribute('position').needsUpdate = true;
     this.armGeo.getAttribute('normal').needsUpdate = true;
     this.flashAttr.needsUpdate = true;
     this.updateWeb(pos);
-  }
-
-  /**
-   * Turn a corner of an arm to face the way the head does there, the more so the nearer it is to it. Light then runs
-   * from one onto the other, and what is two bodies stuck into each other looks like one that has grown. For the back
-   * of the arm only: its underside ends at the mouth.
-   */
-  private fuse(k: number, by: number, pos: Vector3, quat: Quaternion, back: Quaternion): void {
-    const P = this.armGeo.getAttribute('position').array as Float32Array;
-    const M = this.armGeo.getAttribute('normal').array as Float32Array;
-    const o = KrakenModel.w.set(P[k] - pos.x, P[k + 1] - pos.y, P[k + 2] - pos.z).applyQuaternion(back);
-    const at = clamp((o.y + 3) * 10, 1, 58), c = Math.floor(at), r = Math.hypot(o.x, o.z) || 1;
-    const slope = (CHEEK[c + 1] - CHEEK[c - 1]) * 5;
-    const gap = (r - lerp(CHEEK[c], CHEEK[c + 1], at - c)) / Math.hypot(1, slope);
-    const near = by * smoothstep(1.15, 0, gap);
-    if (near <= 0) return;
-    o.set(o.x / r, -slope, o.z / r).normalize().applyQuaternion(quat);
-    M[k] = lerp(M[k], o.x, near); M[k + 1] = lerp(M[k + 1], o.y, near); M[k + 2] = lerp(M[k + 2], o.z, near);
   }
 
   private updateWeb(pos: Vector3): void {
@@ -621,8 +452,6 @@ export class KrakenModel {
           const u = m / (WEB_M - 1);
           const arch = Math.sin(Math.PI * u);
           const f = k * ext * (1 - 0.42 * arch);
-          // Where the arms still touch, it lies in the fold between them.
-          const pull = arch * 0.2 * smoothstep(1.6, 4, f);
           const i = Math.min(Math.floor(f), NODES - 2), h = f - i;
           const o = (a * WEB_K * WEB_M + k * WEB_M + m) * 3;
           for (let c = 0; c < 3; c++) {
@@ -630,7 +459,7 @@ export class KrakenModel {
             const pb = B[i * 3 + c] * (1 - h) + B[i * 3 + 3 + c] * h;
             const q = pa * (1 - u) + pb * u;
             const mid = c === 0 ? pos.x : c === 1 ? pos.y : pos.z;
-            P[o + c] = q + (mid - q) * pull;
+            P[o + c] = q + (mid - q) * arch * 0.12;
           }
         }
       }
@@ -660,8 +489,7 @@ function mantleGeometry(): BufferGeometry {
   const pos: number[] = [], skin: number[] = [], idx: number[] = [];
   for (let r = 0; r <= rows; r++) {
     const y = lerp(y0, y1, r / rows);
-    // Closed at the tip.
-    const base = r < rows ? profile(y) : 0;
+    const base = profile(y);
     for (let j = 0; j < seg; j++) {
       const a = (j / seg) * TAU; // 0 = forward (+Z), positive = right (-X)
       const flat = smoothstep(2.6, 5, y);
@@ -685,48 +513,6 @@ function mantleGeometry(): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
   g.setAttribute('aSkin', new Float32BufferAttribute(skin, 4));
-  g.setAttribute('aJet', new Float32BufferAttribute(new Float32Array(pos.length / 3), 1));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-
-/**
- * The siphon: a funnel of muscle that grows out of the back of the head from under the mantle's edge and ends in a
- * rolled lip. aSkin.w below 0 is the dark inside of it, and aJet runs from 0 at the root to 1 at the lip.
- */
-function siphonGeometry(): BufferGeometry {
-  const seg = 30, A = [2.2, -1.6], B = [1.1, -2.99];
-  // From the root to the lip on the outside, over the lip, and back up the inside: [how far along, radius, aSkin.w].
-  const rows: [number, number, number][] = [];
-  for (let i = 0; i <= 18; i++) {
-    const t = i / 18;
-    const ring = 0.022 * Math.cos(t * 44) * smoothstep(0.35, 0.5, t) * smoothstep(1, 0.88, t);
-    rows.push([t, 0.7 + 0.87 * Math.pow(1 - t, 3) + 0.25 * Math.pow(smoothstep(0.62, 1.05, t), 1.4) + ring, 0.14 * t * t]);
-  }
-  rows.push([1.035, 0.955, 0.3], [1.055, 0.9, 0.34], [1.045, 0.82, 0.2], [1, 0.73, -0.25], [0.92, 0.64, -0.62], [0.78, 0.55, -0.86], [0.6, 0.48, -0.96], [0.56, 0.02, -1]);
-  const pos: number[] = [], skin: number[] = [], jet: number[] = [], idx: number[] = [];
-  rows.forEach(([t, rad, w], r) => {
-    const s = 1 - t;
-    const cy = s * s * A[0] + 2 * s * t * B[0] + t * t * LIP[0], cz = s * s * A[1] + 2 * s * t * B[1] + t * t * LIP[1];
-    const ty = s * (B[0] - A[0]) + t * (LIP[0] - B[0]), tz = s * (B[1] - A[1]) + t * (LIP[1] - B[1]), l = Math.hypot(ty, tz);
-    for (let j = 0; j < seg; j++) {
-      const a = (j / seg) * TAU;
-      const q = rad * (1 + 0.02 * Math.sin(a * 5 + 1) * t), x = Math.cos(a) * q, n = Math.sin(a) * q;
-      const y = cy - (tz / l) * n, z = cz + (ty / l) * n;
-      pos.push(x, y, z);
-      skin.push(x, y, z, w);
-      jet.push(Math.min(t, 1));
-      if (r < rows.length - 1) {
-        const p = r * seg + j, k = r * seg + ((j + 1) % seg);
-        idx.push(p, p + seg, k, k, p + seg, k + seg);
-      }
-    }
-  });
-  const g = new BufferGeometry();
-  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
-  g.setAttribute('aSkin', new Float32BufferAttribute(skin, 4));
-  g.setAttribute('aJet', new Float32BufferAttribute(jet, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;
@@ -738,8 +524,8 @@ function siphonGeometry(): BufferGeometry {
  * aSkin.w above 1 encodes distance from the hinge.
  */
 function finGeometry(): BufferGeometry {
-  const U = 64, W = 10, ring = W * 2 + 1;
-  const pos: number[] = [], skin: number[] = [], jet: number[] = [], idx: number[] = [];
+  const U = 26, W = 7, ring = W * 2 + 1;
+  const pos: number[] = [], skin: number[] = [], idx: number[] = [];
   for (const s of [-1, 1]) {
     const base = pos.length / 3;
     for (let i = 0; i <= U; i++) {
@@ -747,21 +533,18 @@ function finGeometry(): BufferGeometry {
       const y = lerp(4.3, 11.95, u);
       const bow = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, 0.82))), 0.72);
       const span = 4.3 * bow * (1 + 0.035 * Math.sin(u * 34));
-      // At the tip the mantle is thinner than the fins. There the two of them close over it.
-      const root = Math.max(0, profile(y) * 0.84 - 0.25 * smoothstep(10.6, 11.6, y));
-      const round = Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, u - 0.88) / 0.12, 2)));
+      const root = profile(y) * 0.84;
       for (let j = 0; j < ring; j++) {
         // Out along the front face, round the rim, back along the rear face.
         const face = j <= W ? 1 : -1;
         const w = j <= W ? j / W : (ring - 1 - j) / W;
-        const thick = (0.95 * Math.pow(1 - w, 2.3) + 0.11 * (1 - w)) * (0.3 + 0.7 * bow) * round;
+        const thick = (0.95 * Math.pow(1 - w, 2.3) + 0.11 * (1 - w)) * (0.3 + 0.7 * bow);
         const ruffle = Math.sin(u * 27 + s) * 0.17 * w * w * w * bow;
         const x = s * (root + w * span);
         const yy = y + w * span * 0.24;
         const z = -0.2 - Math.pow(w, 1.7) * 1.15 * bow + ruffle + face * thick;
         pos.push(x, yy, z);
         skin.push(x * 0.8, yy * 1.35, z, 1 + w + 1e-3);
-        jet.push(0);
         if (i < U && j < ring - 1) {
           const p = base + i * ring + j, q = p + ring;
           if (s > 0) idx.push(p, p + 1, q, p + 1, q + 1, q);
@@ -773,7 +556,6 @@ function finGeometry(): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
   g.setAttribute('aSkin', new Float32BufferAttribute(skin, 4));
-  g.setAttribute('aJet', new Float32BufferAttribute(jet, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;
