@@ -6,9 +6,7 @@ Built with TypeScript, Three.js and Vite. Every model, texture, animation, sound
 
 ## Run it
 
-Just want to play? The zip comes with a finished build: double-click `dist/index.html`.
-
-To run it from source you need [Node.js](https://nodejs.org) 22.12 or newer (20.19 and later releases of version 20 also work), and a desktop browser with WebGL 2, a mouse and a keyboard.
+You need [Node.js](https://nodejs.org) 22.12 or newer (20.19 and later releases of version 20 also work), and a desktop browser with WebGL 2, a mouse and a keyboard.
 
 ```bash
 npm install
@@ -60,6 +58,10 @@ C is the main dive key because browsers close the tab on Ctrl+W and do not let a
 - **Heal.** Rest unseen in the deep, or eat a pirate. Each cleared wave offers an evolution, or a lost heart back instead. So does defeat: retry the wave that ended your hunt and you choose one more evolution first, for half your score. A boss that beat you comes back only half mended, and never stronger than the time before.
 
 Your hunt is saved at the start of every wave. Difficulty (timid, bold or ruthless), volume, mouse speed, camera distance, screen shake and graphics quality are under Settings. On *Automatic*, graphics quality follows your frame rate.
+
+## Versions
+
+This is the original game, as it was on 27 December 2026. A large overhaul of the creature, its physics and the pirates followed a day later, but its physics misbehave in play. Development therefore goes on from the original. The overhaul is kept whole in [its own commit](https://github.com/Domkoira/kraken-game-development/tree/856be41625fadcd05e3b7bb3c229e45e93a045ff), so that its good parts can be brought back one at a time.
 
 ## Project layout
 
