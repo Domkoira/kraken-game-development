@@ -33,6 +33,8 @@ const ACCENT = [1, 0.5, 0.62, 0.88, 0.5, 0.66];
 export interface MusicMood {
   /** 0 still water .. 1 all hands. */
   level: number;
+  /** 0..1: lying hidden, with prey close by. */
+  stalk: number;
   boss: boolean;
   title: boolean;
   silent: boolean;
@@ -41,7 +43,7 @@ export interface MusicMood {
 export type PlayNote = (id: SoundId, when: number, opts: { semi?: number; g: number; dur?: number; attack?: number; pan?: number }) => void;
 
 export class Music {
-  readonly mood: MusicMood = { level: 0, boss: false, title: true, silent: false };
+  readonly mood: MusicMood = { level: 0, stalk: 0, boss: false, title: true, silent: false };
   private level = 0;
   private next = 0;
   private step = 0;
@@ -52,6 +54,7 @@ export class Music {
   private heard = 0;
   private eighth = 0.36;
   private quiet = false;
+  private hush = false;
 
   constructor(private readonly play: PlayNote) {}
 
@@ -84,6 +87,7 @@ export class Music {
   private turn(): void {
     const { mood } = this;
     this.quiet = mood.silent;
+    this.hush = !mood.title && mood.stalk > 0.45;
     this.heard = mood.title ? 0.12 : this.level;
     if (this.bar === 0) this.prog = mood.boss ? DREAD : this.heard > 0.5 ? HUNT : CALM;
     const bpm = mood.title ? 46 : mood.boss ? 90 : 54 + 32 * clamp(this.heard * 1.35 - 0.2, 0, 1);
@@ -96,6 +100,14 @@ export class Music {
     const third = minor ? 3 : 4;
     const barLen = this.eighth * 6;
     const { boss, title } = mood;
+
+    // The band holds its breath with you: a drone, a slow heart, and one note that ought not to be there.
+    if (this.hush) {
+      if (s === 0 && bar % 2 === 0) play('cello', at, { g: 0.32, dur: barLen * 2, attack: 0.25 });
+      if (s === 0 && bar % 4 === 2) play('cello', at, { semi: 13, g: 0.075, dur: barLen * 2, attack: 1.1, pan: 0.4 });
+      if (s < 2) play('taiko', at, { semi: -5, g: s ? 0.24 : 0.38 });
+      return;
+    }
 
     // Bowed bass holds the floor.
     if (s === 0 && (bar % 2 === 0 || this.prog[bar - 1][0] !== root)) {

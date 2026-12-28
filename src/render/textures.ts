@@ -208,61 +208,239 @@ export function makeParticleAtlas(): CanvasTexture {
   return t;
 }
 
-/** Jolly Roger variants. `style` picks bones, crossed harpoons or the dread fleet's drowned crown. */
-export function makeFlagTexture(style: 0 | 1 | 2): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 160;
-  const g = c.getContext('2d')!;
-  g.fillStyle = ['#15161c', '#122a35', '#2a070b'][style];
-  g.fillRect(0, 0, 256, 160);
-  g.strokeStyle = g.fillStyle = ['#e9e4d6', '#d6e6e4', '#e8c8b0'][style];
-  g.lineWidth = 11;
-  g.lineCap = 'round';
-  const x = 128, y = 72;
-  for (const s of [-1, 1]) {
+interface Death {
+  horns?: boolean;
+  crown?: boolean;
+  /** Drawn down one side as if the paint had run. */
+  runs?: boolean;
+}
+
+/** A skull with a grudge, `r` from its middle to its crown. */
+function drawSkull(g: CanvasRenderingContext2D, x: number, y: number, r: number, paint: string, hole: string, d: Death = {}): void {
+  const P = (px: number, py: number): [number, number] => [x + px * r, y + py * r];
+  g.fillStyle = paint;
+  if (d.horns) for (const s of [-1, 1]) {
     g.beginPath();
-    g.moveTo(x - 54 * s, y + 52);
-    g.lineTo(x + 54 * s, y - 22);
+    g.moveTo(...P(s * 0.62, -0.78));
+    g.bezierCurveTo(...P(s * 1.5, -0.8), ...P(s * 1.75, -1.5), ...P(s * 1.25, -2.05));
+    g.bezierCurveTo(...P(s * 1.4, -1.45), ...P(s * 1.15, -1.2), ...P(s * 0.3, -1.02));
+    g.fill();
+  }
+  if (d.crown) {
+    g.beginPath();
+    g.moveTo(...P(-0.92, -0.72));
+    for (let i = 0; i <= 8; i++) g.lineTo(...P(-0.96 + i * 0.24, i % 2 ? -1.72 + Math.abs(i - 4) * 0.05 : -1.16));
+    g.lineTo(...P(0.92, -0.72));
+    g.fill();
+  }
+  g.beginPath();
+  g.moveTo(...P(-0.52, 0.5));
+  g.bezierCurveTo(...P(-1.3, 0.34), ...P(-1.22, -1.06), ...P(0, -1.06));
+  g.bezierCurveTo(...P(1.22, -1.06), ...P(1.3, 0.34), ...P(0.52, 0.5));
+  g.lineTo(...P(0.42, 0.98));
+  g.lineTo(...P(-0.42, 0.98));
+  g.fill();
+  // The jaw hangs a little crooked.
+  g.beginPath();
+  g.moveTo(...P(-0.62, 0.62));
+  g.quadraticCurveTo(...P(-0.62, 1.5), ...P(0.03, 1.52));
+  g.quadraticCurveTo(...P(0.66, 1.48), ...P(0.62, 0.6));
+  g.lineTo(...P(0.47, 1.1));
+  g.lineTo(...P(-0.46, 1.12));
+  g.fill();
+  if (d.runs) for (const [px, len] of [[-0.34, 0.95], [-0.08, 0.5], [0.16, 1.25], [0.4, 0.62]]) {
+    g.beginPath();
+    g.roundRect(x + px * r - 0.045 * r, y + 1.3 * r, 0.09 * r, len * r, 0.05 * r);
+    g.fill();
+  }
+  g.fillStyle = g.strokeStyle = hole;
+  for (const s of [-1, 1]) {
+    // Sockets cut low toward the nose.
+    g.beginPath();
+    g.moveTo(...P(s * 0.13, 0.05));
+    g.quadraticCurveTo(...P(s * 0.4, -0.2), ...P(s * 0.76, -0.4));
+    g.quadraticCurveTo(...P(s * 0.86, 0.22), ...P(s * 0.46, 0.3));
+    g.quadraticCurveTo(...P(s * 0.2, 0.3), ...P(s * 0.13, 0.05));
+    g.fill();
+    g.beginPath();
+    g.moveTo(...P(0, 0.26));
+    g.lineTo(...P(s * 0.17, 0.56));
+    g.lineTo(...P(s * 0.03, 0.52));
+    g.fill();
+  }
+  g.lineWidth = r * 0.055;
+  for (let i = -2; i <= 2; i++) {
+    g.beginPath();
+    g.moveTo(...P(i * 0.17, 0.72));
+    g.lineTo(...P(i * 0.17, 1.24));
     g.stroke();
-    if (style === 1) {
+  }
+  g.lineWidth = r * 0.05;
+  g.beginPath();
+  g.moveTo(...P(0.28, -1.02));
+  g.lineTo(...P(0.2, -0.78));
+  g.lineTo(...P(0.36, -0.62));
+  g.lineTo(...P(0.27, -0.44));
+  g.stroke();
+}
+
+/** Two of something, crossed behind the skull. */
+function drawCrossed(g: CanvasRenderingContext2D, x: number, y: number, r: number, kind: 'blades' | 'bones' | 'harpoons', paint: string): void {
+  g.fillStyle = g.strokeStyle = paint;
+  g.lineCap = 'round';
+  for (const s of [-1, 1]) {
+    g.save();
+    g.translate(x, y);
+    g.scale(s, 1);
+    g.rotate(-0.86);
+    if (kind === 'bones') {
+      g.lineWidth = r * 0.24;
       g.beginPath();
-      g.moveTo(x + 70 * s, y - 33);
-      g.lineTo(x + 40 * s, y - 27);
-      g.lineTo(x + 53 * s, y - 8);
-      g.fill();
-    } else {
-      for (const e of [-1, 1]) {
+      g.moveTo(-1.75 * r, 0);
+      g.lineTo(1.75 * r, 0);
+      g.stroke();
+      for (const e of [-1, 1]) for (const q of [-1, 1]) {
         g.beginPath();
-        g.arc(x + (e * 57 - 3) * s, y + (e > 0 ? -24 : 54) + 5, 8, 0, TAU);
-        g.arc(x + (e * 57 + 3) * s, y + (e > 0 ? -24 : 54) - 5, 8, 0, TAU);
+        g.arc(e * 1.82 * r, q * 0.17 * r, 0.21 * r, 0, TAU);
         g.fill();
       }
+    } else if (kind === 'blades') {
+      // Cutlass: a curved blade, a guard, a grip.
+      g.beginPath();
+      g.moveTo(-1.35 * r, -0.12 * r);
+      g.quadraticCurveTo(0.6 * r, -0.62 * r, 2.05 * r, 0.12 * r);
+      g.quadraticCurveTo(0.6 * r, -0.2 * r, -1.35 * r, 0.12 * r);
+      g.fill();
+      g.lineWidth = r * 0.13;
+      g.beginPath();
+      g.arc(-1.62 * r, 0.02 * r, 0.32 * r, -1.2, 2.6);
+      g.stroke();
+      g.fillRect(-1.95 * r, -0.08 * r, 0.62 * r, 0.17 * r);
+    } else {
+      g.lineWidth = r * 0.13;
+      g.beginPath();
+      g.moveTo(-1.95 * r, 0);
+      g.lineTo(1.6 * r, 0);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(2.15 * r, 0);
+      g.lineTo(1.45 * r, -0.34 * r);
+      g.lineTo(1.62 * r, 0);
+      g.lineTo(1.45 * r, 0.34 * r);
+      g.fill();
     }
+    g.restore();
   }
-  g.beginPath();
-  g.arc(x, y - 6, 31, 0, TAU);
-  g.fill();
-  g.fillRect(x - 17, y + 14, 34, 23);
-  if (style === 2) {
+}
+
+/**
+ * The sign attributed to Blackbeard: a horned skeleton that lifts an hourglass to your health with one hand and
+ * puts a spear through a bleeding heart with the other.
+ */
+function drawDeath(g: CanvasRenderingContext2D, x: number, y: number, k: number, paint: string, hole: string, blood: string): void {
+  drawSkull(g, x, y - 58 * k, 15 * k, paint, hole, { horns: true });
+  g.strokeStyle = g.fillStyle = paint;
+  g.lineCap = g.lineJoin = 'round';
+  const line = (w: number, ...pts: number[]): void => {
+    g.lineWidth = w * k;
     g.beginPath();
-    g.moveTo(x - 33, y - 30);
-    for (let i = 0; i <= 6; i++) g.lineTo(x - 33 + i * 11, y - (i % 2 ? 62 : 38));
-    g.lineTo(x + 33, y - 26);
+    for (let i = 0; i < pts.length; i += 2) g.lineTo(x + pts[i] * k, y + pts[i + 1] * k);
+    g.stroke();
+  };
+  line(5, 0, -34, 0, 22);
+  for (let i = 0; i < 4; i++) {
+    g.lineWidth = 3.6 * k;
+    g.beginPath();
+    g.ellipse(x, y + (-28 + i * 9) * k, (17 - i * 1.7) * k, 5 * k, 0, 0.15, Math.PI - 0.15);
+    g.stroke();
+  }
+  line(4.6, -19, -30, 19, -30);
+  line(7, -11, 24, 11, 24);
+  line(4.6, -8, 26, -17, 48, -12, 72, -21, 74);
+  line(4.6, 8, 26, 19, 46, 15, 72, 24, 73);
+  // One arm up with the glass, one out with the spear.
+  line(4.4, -19, -30, -34, -12, -44, -34);
+  line(4.4, 19, -30, 33, -10, 47, -20);
+  g.beginPath();
+  g.moveTo(x - 53 * k, y - 62 * k);
+  g.lineTo(x - 35 * k, y - 62 * k);
+  g.lineTo(x - 53 * k, y - 36 * k);
+  g.lineTo(x - 35 * k, y - 36 * k);
+  g.fill();
+  line(4, -56, -63, -32, -63);
+  line(4, -56, -35, -32, -35);
+  line(3.6, 30, -62, 66, 26);
+  g.beginPath();
+  g.moveTo(x + 72 * k, y + 41 * k);
+  g.lineTo(x + 58 * k, y + 28 * k);
+  g.lineTo(x + 74 * k, y + 22 * k);
+  g.fill();
+  g.fillStyle = blood;
+  const hx = x + 82 * k, hy = y + 44 * k, r = 9.5 * k;
+  g.beginPath();
+  g.moveTo(hx, hy + r * 1.7);
+  g.bezierCurveTo(hx - r * 2.6, hy - r * 0.2, hx - r * 1.1, hy - r * 1.8, hx, hy - r * 0.5);
+  g.bezierCurveTo(hx + r * 1.1, hy - r * 1.8, hx + r * 2.6, hy - r * 0.2, hx, hy + r * 1.7);
+  g.fill();
+  for (const [dx, dy] of [[-0.9, 2.3], [0.2, 2.9], [1.1, 2.2]]) {
+    g.beginPath();
+    g.ellipse(hx + dx * r, hy + dy * r, r * 0.2, r * 0.34, 0, 0, TAU);
     g.fill();
   }
-  g.fillStyle = ['#15161c', '#122a35', '#2a070b'][style];
-  for (const s of [-1, 1]) {
+}
+
+export type Sign = 'sloop' | 'whaler' | 'brig' | 'warship' | 'dread';
+
+/** What is painted on the sails. Red is the paint, green whatever is painted in blood. */
+export function makeEmblemTexture(sign: Sign): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 256, 256);
+  const paint = '#f00', hole = '#000';
+  if (sign === 'dread') drawDeath(g, 116, 124, 1.38, paint, hole, '#0f0');
+  else {
+    if (sign !== 'warship') drawCrossed(g, 128, 142, 58, sign === 'whaler' ? 'harpoons' : sign === 'sloop' ? 'blades' : 'bones', paint);
+    // A moat of bare cloth keeps the skull clear of what is crossed behind it.
+    const r = sign === 'warship' ? 82 : 50, y = sign === 'warship' ? 112 : 116;
+    g.fillStyle = hole;
     g.beginPath();
-    g.ellipse(x + s * 12, y - 6, 8.5, 9.5, s * 0.25, 0, TAU);
-    g.fill();
+    g.ellipse(128, y + r * 0.2, r * 1.16, r * 1.5, 0, 0, TAU);
+    if (sign !== 'warship') g.fill();
+    drawSkull(g, 128, y, r, paint, hole, { horns: sign === 'brig', crown: sign === 'warship', runs: sign === 'brig' || sign === 'warship' });
   }
+  const t = new CanvasTexture(c);
+  t.colorSpace = NoColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Black flags. `style` picks crossed blades, crossed harpoons, or the sign the flagship sails under. */
+export function makeFlagTexture(style: 0 | 1 | 2): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 384;
+  c.height = 240;
+  const g = c.getContext('2d')!;
+  const cloth = ['#100e12', '#0d1417', '#0c090d'][style], paint = ['#d9d0ba', '#cfdad6', '#ded6c4'][style];
+  // Years of wind have eaten the fly.
+  g.fillStyle = cloth;
   g.beginPath();
-  g.moveTo(x, y + 6);
-  g.lineTo(x - 5, y + 15);
-  g.lineTo(x + 5, y + 15);
+  g.moveTo(0, 0);
+  const tears = [372, 340, 380, 318, 366, 352, 384, 330, 372, 346, 378, 322, 370];
+  tears.forEach((x, i) => g.lineTo(x, (i / (tears.length - 1)) * 240));
+  g.lineTo(0, 240);
   g.fill();
-  for (let i = -1; i <= 1; i++) g.fillRect(x + i * 9 - 1.5, y + 23, 3, 14);
+  g.globalCompositeOperation = 'source-atop';
+  if (style === 2) drawDeath(g, 168, 116, 1.42, paint, cloth, '#a3121a');
+  else {
+    drawCrossed(g, 172, 128, 52, style ? 'harpoons' : 'blades', paint);
+    g.fillStyle = cloth;
+    g.beginPath();
+    g.ellipse(172, 112, 53, 68, 0, 0, TAU);
+    g.fill();
+    drawSkull(g, 172, 100, 46, paint, cloth);
+  }
   const t = new CanvasTexture(c);
   t.colorSpace = SRGBColorSpace;
   t.anisotropy = 4;

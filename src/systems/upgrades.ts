@@ -79,7 +79,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: 'suckers', name: 'Iron Suckers', unique: false, from: 1, flavor: 'What it holds, it keeps.',
-    levels: ['Grip strength +45%. Crews break free slower.', 'Strong enough to lift a brigantine.', 'Drag even warships under. Throws hit 40% harder.'],
+    levels: ['Grip strength +45%. Crews break free slower.', 'Strong enough to lift a brigantine.', "Strong enough to hurl a man-o'-war. Throws hit 40% harder."],
   },
   {
     id: 'chitin', name: 'Chitin Guard', unique: false, from: 1, flavor: 'Iron rings against it and falls.',
@@ -103,7 +103,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: 'shadow', name: 'Shadow of the Deep', unique: true, from: 2, flavor: 'The lookout said nothing. He saw nothing.',
-    levels: ['Lookouts notice you later. Ambush strikes deal double damage.'],
+    levels: ['Lookouts notice you later, your skin hides you sooner, and blows from hiding deal double damage.'],
   },
   {
     id: 'heart', name: 'Fourth Heart', unique: true, from: 4, flavor: 'Three was never enough.',

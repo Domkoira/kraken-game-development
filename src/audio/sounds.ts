@@ -3,6 +3,9 @@
  * varies pitch slightly, so repeated blows never sound copied.
  */
 import { ad, type Buf, bubbles, bump, curve, glide, loopable, mix, modes, noise, normalize, RNG, Rumble, sat, seconds, SR, string, Svf, thump, voice } from './dsp';
+import { armTorn, caught, dredge, heartOut, knockIron, loom, mended, surge, tail, thrash, thud, tug, veil, windup } from './beasts';
+import { backbreak, breakWood, collapse, crushWood, flooding, goneUnder, groanWood, knockStone, knockWood, mastfall, ropeParts } from './timber';
+import { alarm, drowning, effort, gasping, hurt, mob, scream, seized, shouting, whoa } from './voices';
 
 export interface Recipe {
   /** Number of variations. */
@@ -10,6 +13,8 @@ export interface Recipe {
   /** Playback level relative to other sounds. */
   g: number;
   loop?: boolean;
+  /** How far over full scale it may be pushed to be loud enough. Low for what is all bass, and should stay clean. */
+  drive?: number;
   make(r: RNG, i: number): Buf;
 }
 
@@ -23,14 +28,6 @@ function splinters(b: Buf, at: number, dur: number, n: number, r: RNG, g: number
     const f = r.range(900, 3400);
     modes(b, t, [[f, r.range(0.004, 0.016), 1], [f * 1.63, r.range(0.003, 0.009), 0.6]], g * r.range(0.25, 1));
   }
-}
-
-function woodHit(b: Buf, at: number, r: RNG, heavy: boolean): void {
-  const n = heavy ? 6 : 3;
-  for (let i = 0; i < n; i++) modes(b, at + i * r.range(0.006, 0.02), planks(r, heavy ? 92 : 138, heavy ? 0.13 : 0.08), 0.55 / (1 + i * 0.4));
-  noise(b, at, r, { kind: 'bp', f: [2600, 500], q: 0.7, a: 0.001, d: heavy ? 0.06 : 0.035, g: 1.3 });
-  thump(b, at, heavy ? 135 : 150, heavy ? 56 : 74, 0.05, heavy ? 0.17 : 0.1, heavy ? 1 : 0.6);
-  splinters(b, at + 0.02, heavy ? 0.55 : 0.28, heavy ? 26 : 11, r, 0.4);
 }
 
 function splash(b: Buf, at: number, r: RNG, size: number): void {
@@ -147,47 +144,26 @@ export const RECIPES = {
     },
   },
 
-  // ------------------------------------------------ timber
-  wood: { n: 4, g: 0.8, make(r) { const b = seconds(0.9); woodHit(b, 0, r, false); return b; } },
-  hull: { n: 4, g: 1, make(r) { const b = seconds(1.5); woodHit(b, 0, r, true); noise(b, 0.03, r, { kind: 'lp', f: [500, 120], a: 0.02, d: 0.25, g: 0.7 }); return b; } },
-  mast: {
-    n: 2, g: 0.95,
-    make(r) {
-      const b = seconds(2.4);
-      creak(b, 0, 0.7, r, 0.5);
-      for (let i = 0; i < 5; i++) modes(b, 0.18 + i * r.range(0.07, 0.12), planks(r, 210, 0.06), 0.5 + i * 0.12);
-      splinters(b, 0.2, 0.8, 30, r, 0.5);
-      woodHit(b, 1.02, r, true);
-      return b;
-    },
-  },
-  creak: { n: 4, g: 0.42, make(r) { const b = seconds(1.7); creak(b, 0, r.range(1.1, 1.6), r, 0.8, r.range(0.75, 1.05)); return b; } },
-  crush: {
-    n: 3, g: 0.95,
-    make(r) {
-      const b = seconds(1.3);
-      for (let i = 0; i < 9; i++) modes(b, Math.pow(i / 9, 1.3) * 0.5 + r.range(0, 0.02), planks(r, r.range(120, 260), 0.05), 0.6);
-      splinters(b, 0, 0.7, 36, r, 0.5);
-      thump(b, 0.02, 90, 36, 0.09, 0.3, 1.2);
-      creak(b, 0, 0.8, r, 0.35, 0.8);
-      return b;
-    },
-  },
-  sink: {
-    n: 2, g: 0.8,
-    make(r) {
-      const b = seconds(5.2);
-      creak(b, 0.1, 2.2, r, 0.7, 0.62);
-      creak(b, 1.7, 2.6, r, 0.6, 0.5);
-      bubbles(b, 0.4, 4.4, 150, r, 0.17, 110, 620);
-      const f = new Svf(), n = new Rumble(r);
-      for (let i = 0; i < b.length; i++) {
-        const t = i / SR;
-        b[i] += f.run(n.next(), 240, 0.8).lp * 1.1 * bump(t / 5.2);
-      }
-      return b;
-    },
-  },
+  // ------------------------------------------------ timber (see timber.ts)
+  /** Blows that it stands: small, and on a ship's side. */
+  wood: { n: 5, g: 0.72, make: (r) => knockWood(r, r.range(0.05, 0.3)) },
+  hull: { n: 5, g: 0.95, make: (r) => knockWood(r, r.range(0.7, 1)) },
+  /** And that it does not: a rail or a crate, a plank, a beam. */
+  snapwood: { n: 5, g: 0.62, make: (r) => breakWood(r, r.range(0, 0.2)) },
+  crack: { n: 6, g: 0.85, make: (r) => breakWood(r, r.range(0.4, 0.6)) },
+  burst: { n: 4, g: 1.05, make: (r) => breakWood(r, r.range(0.85, 1)) },
+  backbreak: { n: 3, g: 1.25, make: (r) => backbreak(r) },
+  collapse: { n: 2, g: 1.2, make: (r) => collapse(r) },
+  /** Under load. */
+  groan: { n: 5, g: 0.62, make: (r) => groanWood(r, r.range(0.55, 0.75)) },
+  lament: { n: 3, g: 0.8, make: (r) => groanWood(r, 1, r.range(4, 5)) },
+  flood: { n: 3, g: 0.6, make: (r, i) => flooding(r, i / 2) },
+  gone: { n: 2, g: 1, make: (r) => goneUnder(r) },
+  rope: { n: 4, g: 0.7, make: (r) => ropeParts(r) },
+  stone: { n: 4, g: 0.95, make: (r) => knockStone(r) },
+  mast: { n: 3, g: 1, make: (r, i) => mastfall(r, i / 2) },
+  creak: { n: 5, g: 0.4, make: (r) => groanWood(r, r.range(0, 0.3)) },
+  crush: { n: 4, g: 1.05, make: (r) => crushWood(r) },
 
   // ------------------------------------------------ water
   splash: { n: 4, g: 0.62, make(r) { const b = seconds(1.5); splash(b, 0, r, 0.7); return b; } },
@@ -328,6 +304,15 @@ export const RECIPES = {
       return b;
     },
   },
+  /** Weight (see beasts.ts): a stroke of the arms, sheer mass, drawing back to throw, meeting the sea floor. */
+  surge: { n: 5, g: 0.62, drive: 1.5, make: (r) => surge(r) },
+  loom: { n: 3, g: 1.1, drive: 1.3, make: (r) => loom(r) },
+  windup: { n: 3, g: 0.8, drive: 2, make: (r) => windup(r, kraken(r, 0.7, 46, 0.75, 2)) },
+  thud: { n: 3, g: 1.05, drive: 1.9, make: (r) => thud(r) },
+  caught: { n: 4, g: 1, make: (r) => caught(r) },
+  iron: { n: 4, g: 0.75, make: (r) => knockIron(r) },
+  dredge: { n: 3, g: 0.8, make: (r) => dredge(r) },
+  veil: { n: 2, g: 0.32, make: (r, i) => veil(r, i === 0) },
   guardBreak: { n: 1, g: 0.95, make(r) { const b = seconds(1.4); noise(b, 0, r, { kind: 'lp', f: [2600, 200], s: 0.06, a: 0.001, d: 0.12, g: 1.6 }); thump(b, 0, 190, 30, 0.16, 0.35, 1.7); voice(b, 0.03, 1.1, kraken(r, 1.1, 58, 1.1, 3), r, 0.8); return b; } },
 
   // ------------------------------------------------ the Kraken
@@ -387,6 +372,13 @@ export const RECIPES = {
   // ------------------------------------------------ Mosasaurus
   hunter: { n: 3, g: 0.95, make(r) { const d = r.range(1.3, 1.7), b = seconds(d + 0.2); voice(b, 0, d, lizard(r, d, r.range(88, 104)), r, 1); return b; } },
   matriarch: { n: 2, g: 1.1, make(r) { const b = seconds(3); voice(b, 0, 2.7, lizard(r, 2.7, 54, 0.72), r, 1); thump(b, 0.1, 70, 40, 0.7, 0.8, 0.6, 0.2); return b; } },
+  thrash: { n: 4, g: 0.8, make: (r) => thrash(r, lizard(r, 0.7, 96)) },
+  tail: { n: 2, g: 1.1, drive: 2.4, make: (r) => tail(r) },
+  armTorn: { n: 3, g: 0.95, make: (r) => armTorn(r) },
+  /** Its heart: three pulls, out, down. */
+  tug: { n: 3, g: 0.95, make: (r) => tug(r) },
+  heartOut: { n: 1, g: 1.1, make: (r) => heartOut(r) },
+  mended: { n: 2, g: 1, make: (r, i) => mended(r, { ...kraken(r, 2, 42, 0.9, 2), rasp: [12, 0.3] }, i === 0) },
   coil: {
     // Rising rattle before a charge.
     n: 2, g: 0.9,
@@ -412,20 +404,17 @@ export const RECIPES = {
   },
   yelp: { n: 3, g: 0.8, make(r) { const d = r.range(0.5, 0.75), b = seconds(d + 0.1); voice(b, 0, d, { ...lizard(r, d, 170, 1.15), f0: [[0, 260], [d * 0.2, 340], [d, 120]] }, r, 1); return b; } },
 
-  // ------------------------------------------------ men
-  shout: {
-    n: 6, g: 0.3,
-    make(r, i) {
-      const d = r.range(0.45, 1), b = seconds(d + 0.1), p = r.range(150, 235);
-      const a = i % 2 ? 730 : 560, e = i % 2 ? 1120 : 900;
-      voice(b, 0, d, {
-        f0: [[0, p], [d * 0.25, p * r.range(1.3, 1.7)], [d, p * r.range(0.7, 0.95)]],
-        formants: [{ f: [[0, a * 0.8], [d * 0.3, a], [d, a * 0.7]], q: 8, g: 1 }, { f: [[0, e], [d, e * 0.9]], q: 11, g: 0.7 }, { f: [[0, 2550], [d, 2450]], q: 13, g: 0.35 }],
-        env: [[0, 0], [0.04, 1], [d * 0.6, 0.8], [d, 0]], jitter: 0.03, sub: 0, breath: 0.22, drive: 1.6,
-      }, r, 1);
-      return b;
-    },
-  },
+  // ------------------------------------------------ men (see voices.ts)
+  scream: { n: 7, g: 0.85, make: (r, i) => scream(r, i / 6) },
+  whoa: { n: 6, g: 0.72, make: (r) => whoa(r) },
+  seized: { n: 6, g: 0.85, make: (r) => seized(r) },
+  shout: { n: 9, g: 0.6, make: (r) => shouting(r) },
+  alarm: { n: 5, g: 0.85, make: (r, i) => alarm(r, i) },
+  hurt: { n: 6, g: 0.55, make: (r) => hurt(r) },
+  effort: { n: 4, g: 0.45, make: (r) => effort(r) },
+  drown: { n: 6, g: 0.7, make: (r) => drowning(r) },
+  gasp: { n: 4, g: 0.5, make: (r) => gasping(r) },
+  mob: { n: 2, g: 0.6, make: (r) => mob(r) },
   bell: { n: 1, g: 0.34, make() { const b = seconds(2.6); const f = 742; const p: [number, number, number][] = [[f * 0.5, 0.8, 0.3], [f, 0.7, 1], [f * 1.19, 0.5, 0.5], [f * 2.01, 0.38, 0.6], [f * 2.98, 0.2, 0.35], [f * 4.12, 0.12, 0.25]]; modes(b, 0, p, 0.8); modes(b, 0.27, p, 0.65); return b; } },
 
   // ------------------------------------------------ sky
@@ -628,7 +617,7 @@ export function render(id: SoundId, i: number): Buf {
   let h = 2166136261;
   for (const c of `${id}${i}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   const b = q.make(new RNG(h >>> 0), i);
-  if (!q.loop) return normalize(b);
+  if (!q.loop) return normalize(b, 0.24, q.drive);
   // Loops are level-matched by loudness rather than peak, and must not be faded at the ends.
   let e = 0;
   for (let k = 0; k < b.length; k++) e += b[k] * b[k];

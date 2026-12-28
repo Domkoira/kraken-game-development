@@ -57,6 +57,10 @@ export class CameraRig {
   private readonly punchPos = new Vector3();
   private readonly punchVel = new Vector3();
   private pull = 0;
+  /** The speed the lens has grown used to. What it has not yet caught up with shows as weight. */
+  private readonly habit = new Vector3();
+  private readonly sway = new Vector3();
+  private roll = 0;
   private fov = 60;
   private time = 0;
   private static readonly a = new Vector3();
@@ -88,6 +92,9 @@ export class CameraRig {
     this.focus = null;
     this.punchPos.set(0, 0, 0);
     this.punchVel.set(0, 0, 0);
+    this.habit.copy(subject.vel);
+    this.sway.set(0, 0, 0);
+    this.roll = 0;
   }
 
   look(input: Input, s: Settings, dt: number): void {
@@ -138,7 +145,14 @@ export class CameraRig {
       return;
     }
     this.zoom = damp(this.zoom, this.wheelZoom * s.cameraDistance, 8, dt);
-    this.pull = damp(this.pull, this.pullBack, 1.8, dt);
+    this.pull = damp(this.pull, this.pullBack + smoothstep(16, 38, subj.vel.length()) * 5, 1.8, dt);
+
+    // A body this heavy gets away from the lens when it surges and runs on past it when it stops.
+    this.habit.lerp(subj.vel, 1 - Math.exp(-3.2 * dt));
+    a.subVectors(subj.vel, this.habit);
+    const swing = a.dot(this.right);
+    this.sway.lerp(a.multiplyScalar(0.1).clampLength(0, 3.4), 1 - Math.exp(-10 * dt));
+    this.roll = damp(this.roll, clamp(swing * 0.0021, -0.04, 0.04), 3.4, dt);
 
     if (this.under ? subj.depth < 10 : subj.depth > 13.5) this.under = !this.under;
     const base = (this.under ? 31 : 35) * this.zoom + this.pull;
@@ -151,7 +165,7 @@ export class CameraRig {
     this.pivot.lerp(a, lag);
 
     up.crossVectors(this.right, this.dir);
-    b.copy(this.pivot).addScaledVector(up, lift);
+    b.copy(this.pivot).sub(this.sway).addScaledVector(up, lift);
 
     let want = base;
     // Rocks between lens and pivot pull the camera in, as long as that leaves the Kraken in view.
@@ -203,7 +217,7 @@ export class CameraRig {
     b.copy(a).add(this.dir);
     cam.up.copy(UP);
     cam.lookAt(b);
-    cam.rotateZ(n(37, 9) * sh * 0.03);
+    cam.rotateZ(n(37, 9) * sh * 0.03 - this.roll * Math.min(1, s.shake));
     cam.rotateX(n(43, 2) * sh * 0.014);
 
     this.fovKick = damp(this.fovKick, 0, 3.2, dt);

@@ -76,7 +76,7 @@ export class FoamMap {
           varying vec2 vP; varying float vA; varying float vK;
           void main(){
             // Ragged edges: real foam never draws a clean circle.
-            float th = atan(vP.y, vP.x);
+            float th = atan(vP.y, vP.x + 1e-6);
             float r = length(vP) * (1.0 + 0.09 * sin(th * 5.0 + vA * 17.0) + 0.06 * sin(th * 11.0 - vA * 31.0) + 0.035 * sin(th * 23.0));
             if (r > 1.0) discard;
             float disc = pow(1.0 - r, 1.4);

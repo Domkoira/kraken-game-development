@@ -38,6 +38,8 @@ export class Maw {
   private heat = 0;
   /** Where the last mouthful is, from the beak (0) to the belly (1). */
   private lump = 0;
+  /** Opened for something an arm is bringing it, 0..1. */
+  bite = 0;
 
   constructor(private readonly ctx: Ctx) {}
 
@@ -63,6 +65,10 @@ export class Maw {
   get cooled(): number {
     return 1 - clamp(this.cooldown / this.full, 0, 1);
   }
+  /** Room for iron handed to it. */
+  get hungry(): boolean {
+    return this.state !== 'spit' && this.cooldown <= 0 && this.belly.length < this.capacity;
+  }
   /** Share of the time left before the mouth closes. */
   get left(): number {
     return this.state === 'open' ? clamp(this.t / OPEN, 0, 1) : 0;
@@ -71,7 +77,7 @@ export class Maw {
   reset(): void {
     this.state = 'shut';
     this.belly.length = 0;
-    this.cooldown = this.heat = this.lump = 0;
+    this.cooldown = this.heat = this.lump = this.bite = 0;
     this.quarry = null;
     for (const s of this.ctx.shots.live) s.drawn = false;
   }
@@ -138,7 +144,8 @@ export class Maw {
     const n = this.belly.length;
     this.lump = this.state === 'spit' ? Math.max(0, this.lump - dt * 9) : Math.min(1, this.lump + dt / 0.45);
     this.heat = damp(this.heat, n ? Math.min(1, 0.5 + n * 0.2) : 0, n ? 12 : 4, dt);
-    kraken.gape = damp(kraken.gape, this.state === 'open' ? 1 : this.state === 'spit' ? 0.85 : 0, this.busy ? 17 : 7, dt);
+    this.bite = Math.max(0, this.bite - dt * 5);
+    kraken.gape = damp(kraken.gape, this.state === 'open' ? 1 : this.state === 'spit' ? 0.85 : Math.min(1, this.bite), this.busy || this.bite > 0 ? 17 : 7, dt);
     kraken.heat = this.heat;
     kraken.lump = this.lump;
   }
@@ -180,6 +187,18 @@ export class Maw {
     return true;
   }
 
+  /** Something rich has gone down: watch it travel. */
+  relish(): void {
+    this.lump = 0;
+    this.heat = 1.6;
+  }
+
+  /** Iron fed to it by hand. */
+  take(worth: number): void {
+    this.mouth(M);
+    this.swallow(worth);
+  }
+
   private swallow(worth: number): void {
     const { kraken, vitals, fx, events, hitstop, slowmo } = this.ctx;
     this.belly.push(worth);
@@ -206,7 +225,11 @@ export class Maw {
     const h = grab.aim.hit;
     if (h.ship?.solid && !h.soft) {
       this.quarry = h.ship;
-      h.ship.pieces[0].local(h.point, this.spot);
+      // Into her side, not at the line of the rail.
+      const { form } = h.ship, { spot } = this;
+      h.ship.pieces[0].local(h.point, spot);
+      spot.y = Math.min(spot.y, form.deck(form.t(spot.z)) * 0.5);
+      spot.x *= 0.6;
       return;
     }
     if (h.kind === 'mosa') return;

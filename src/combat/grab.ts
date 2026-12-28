@@ -1,162 +1,280 @@
 /**
- * Grabbing. Small things ride at the tip of one arm; ships are engulfed by four and pulled with
- * real, limited force, so a cutter can be hoisted out of the sea while a man-o'-war drags you.
- * Whatever you hold follows your gaze: look up to lift, down to drown.
+ * Eight arms and everything they can take hold of. Several things may be held at once, each by its own arms and
+ * each at its own weight; whatever is held follows your gaze. The buttons mean what a hand means: take, let go,
+ * throw, squeeze. What comes of it depends on what is in the arms and what it is brought against.
  */
 import { Vector3 } from 'three';
-import type { Ctx } from '../core/context';
 import { NEUTRAL_PITCH } from '../camera/cameraRig';
-import { clamp, damp, easeInOut, rng, saturate, smoothstep, UP } from '../core/math';
-import type { Pirate } from '../enemies/crew';
-import type { Loose } from '../enemies/debris';
-import { KRAKEN_MASS } from '../enemies/fleet';
+import type { Ctx } from '../core/context';
+import { clamp, damp, rng, saturate, UP } from '../core/math';
+import type { Launcher } from '../enemies/harpoons';
+import { SPINE } from '../enemies/mosaModel';
 import type { Mosa } from '../enemies/mosasaur';
-import type { Keg } from '../enemies/powder';
-import { SHIP_G, type Ship } from '../enemies/ship';
-import { lob } from '../enemies/shots';
+import type { Mast, Ship } from '../enemies/ship';
+import type { Shot } from '../enemies/shots';
 import { outwardOf, poseCurve, rootOf } from '../player/poses';
 import type { Tentacle } from '../player/tentacle';
 import { seaHeight } from '../world/waves';
-import { Aim } from './aim';
+import { Aim, type AimHit } from './aim';
+import type { Catch, Hand, Hold } from './hold';
+import { BeastHold } from './holdBeast';
+import { MastHold, ShipHold } from './holdShip';
+import { SmallHold } from './holdSmall';
 
-export type Catch =
-  | { kind: 'crew'; ref: Pirate }
-  | { kind: 'debris'; ref: Loose }
-  /** A keg still lashed to a deck. Once in hand it is debris like any other. */
-  | { kind: 'powder'; ref: Keg }
-  | { kind: 'mosa'; ref: Mosa }
-  | { kind: 'ship'; ref: Ship };
+export type { Catch } from './hold';
 
 const REACH = 32;
+/** A shot this close, in seconds, can be snatched; closer than the second and it is already on you. */
+export const SNATCH = 0.5;
+const LATE = 0.05;
+/** Shots passing wider than this are nobody's to catch. */
+const WIDE = 11;
+/** Seconds in which two held things are driven together. */
+const SLAM = 0.68;
+/** Seconds an arm is spent on a grab at nothing. */
+const LASH = 0.42;
 const A = new Vector3();
 const B = new Vector3();
 const C = new Vector3();
 const D = new Vector3();
-const F = new Vector3();
-const pts = Array.from({ length: 7 }, () => new Vector3());
+const T = new Vector3();
+const pts = Array.from({ length: 4 }, () => new Vector3());
+
+/** How something moves once it has left the arm. */
+export interface Flight {
+  /** Pull downward in air and in water; what floats is pulled up. */
+  air: number;
+  sea: number;
+  /** What water takes from it: a share of its speed each second, and the distance in which it would lose most of the rest. */
+  drag: number;
+  glide: number;
+}
+
+/** Iron on its way to you. */
+export interface Incoming {
+  ref: Shot | Launcher;
+  kind: 'shot' | 'rope';
+  readonly pos: Vector3;
+  /** Seconds until it passes. */
+  t: number;
+  /** Reach for it now and there is a chance. */
+  ready: boolean;
+}
+
+const massOf = (h: Hold): number => ('mass' in h ? (h.mass as number) : 0);
+const isBig = (h: Hold): boolean => h.what.kind === 'ship' || h.what.kind === 'mosa';
+const isSolid = (h: Hold): boolean => isBig(h) || (h.what.kind === 'debris' && h.what.ref.mass > 1.2);
 
 export class Grab {
   readonly aim: Aim;
-  phase: 'none' | 'reach' | 'hold' | 'feed' | 'lash' = 'none';
   /** What a press of the button would take right now. */
   candidate: Catch | null = null;
-  what: Catch | null = null;
-  /** Remaining hold on a struggling catch, 1..0. */
-  grip = 1;
-  /** World position of the catch, for the HUD. */
-  readonly at = new Vector3();
-  private arms: Tentacle[] = [];
-  private t = 0;
-  private cd = 0;
-  private squeeze = 0;
-  private squeezeCd = 0;
-  /** Smoothed gaze direction the catch follows. */
-  private readonly carry = new Vector3(0, 0, 1);
-  /** Ship-space station where the arms wrap. */
-  private station = 0;
-  private side = 1;
-  private readonly from = new Vector3();
-  private readonly tipVel = new Vector3();
-  private readonly lastTip = new Vector3();
-  private stick = 0;
-  private strainT = 0;
-  readonly rig;
+  /** Everything in the arms or about to be, oldest first. */
+  readonly all: Hold[] = [];
+  /** The nearest shot that could be caught. */
+  incoming: Incoming | null = null;
+  /** The gaze, as held things follow it. */
+  readonly reins = {
+    carry: new Vector3(0, 0, 1),
+    /** The same with the pitch exaggerated: a glance up is enough to raise a hull clear of the sea. */
+    haul: new Vector3(0, 0, 1),
+    /** How fast it is turning, radians per second. */
+    turn: 0,
+  };
+  /** Seconds before another ship may be seized. */
+  rest = 0;
+  private readonly next: Incoming = { ref: null as unknown as Shot, kind: 'shot', pos: new Vector3(), t: 0, ready: false };
+  private readonly refs = new Set<unknown>();
+  private readonly round: Hold[] = [];
+  /** What the bracket was on last. */
+  private last: Catch | null = null;
+  /** Seconds the crosshair has rested on a captain. */
+  private stare = 0;
+  /** What the crosshair covers, looking past whatever is in the arms. */
+  private sight: AimHit;
+  private lash: Tentacle | null = null;
+  private lashT = 0;
+  /** A press that found every arm busy, remembered for a moment. */
+  private wanted = 0;
+  private readonly nowhere = new Vector3();
 
   constructor(private readonly ctx: Ctx) {
     this.aim = new Aim(ctx);
-    this.rig = ctx.rig;
+    this.sight = this.aim.hit;
   }
 
+  // ---------------------------------------------------------------- what is in hand
+
+  /** The newest catch: the one the buttons act on. */
+  get main(): Hold | null {
+    return this.all.length ? this.all[this.all.length - 1] : null;
+  }
+  get phase(): 'none' | 'reach' | 'hold' | 'feed' | 'lash' {
+    const m = this.main;
+    if (!m) return this.lash ? 'lash' : 'none';
+    return m.phase === 'heave' ? 'hold' : m.phase;
+  }
+  get what(): Catch | null {
+    return this.main?.what ?? null;
+  }
+  get grip(): number {
+    return this.main?.grip ?? 1;
+  }
+  get at(): Vector3 {
+    return this.main?.at ?? this.nowhere;
+  }
   get holding(): boolean {
-    return this.phase === 'hold' || this.phase === 'feed';
+    return this.all.some((h) => h.held);
   }
   get holdingShip(): boolean {
-    return this.phase === 'hold' && this.what?.kind === 'ship';
+    return this.all.some((h) => h.held && h.what.kind === 'ship');
   }
   get busy(): boolean {
-    return this.phase !== 'none';
+    return this.all.length > 0 || !!this.lash;
   }
-  /** Can the held ship be thrown bodily? */
+  /** Can anything in hand be thrown bodily? */
   get canHurl(): boolean {
-    return this.what?.kind === 'ship' && this.what.ref.cls.mass * SHIP_G * 1.25 < this.ctx.stats.gripForce;
+    return this.all.some((h) => h.held && h.throwable);
+  }
+  /** Any beast in the arms, living or dead. */
+  get beast(): Mosa | null {
+    for (const h of this.all) if (h.held && h.what.kind === 'mosa') return h.what.ref;
+    return null;
   }
   /** Movement multiplier from the load. */
   get slow(): number {
-    if (this.phase !== 'hold' || !this.what) return 1;
-    if (this.what.kind === 'ship') return clamp(1 - this.what.ref.cls.mass / (620 + this.ctx.stats.gripForce * 0.25), 0.42, 0.9);
-    return this.what.kind === 'mosa' ? 0.8 : 1;
+    let k = 1;
+    for (const h of this.all) k *= h.slow;
+    return Math.max(0.42, k);
+  }
+  /** Camera pull-back so that what is held stays in frame. */
+  get pull(): number {
+    let p = 0;
+    for (const h of this.all) p = Math.max(p, h.pull);
+    return p;
+  }
+  /** Strength of the arms: 1 to begin with, 2.6 with every sucker grown. */
+  get might(): number {
+    return Math.sqrt(this.ctx.stats.gripForce / 950);
+  }
+  /** Is this in the arms, or about to be? */
+  has(ref: unknown): boolean {
+    return this.all.some((h) => h.what.ref === ref);
+  }
+  /** More than one thing in the arms that needs room. */
+  get crowded(): boolean {
+    let n = 0;
+    for (const h of this.all) if (isBig(h)) n++;
+    return n > 1;
   }
 
   // ---------------------------------------------------------------- targeting
 
-  private position(c: Catch, out: Vector3): Vector3 {
-    if (c.kind === 'ship') return out.copy(c.ref.pos);
-    if (c.kind === 'mosa') return c.ref.node(4, out);
-    if (c.kind === 'powder') return this.ctx.powder.at(c.ref, out);
-    if (c.kind === 'crew') return out.copy(c.ref.pos).setY(c.ref.pos.y + 1.1);
-    return out.copy(c.ref.pos);
-  }
-
-  /** Per frame: decide what the button would grab. Projectiles are never candidates. */
+  /** Per frame: decide what the button would take. */
   scan(dt: number): void {
     const { ctx } = this;
     this.aim.update(dt);
-    this.stick -= dt;
-    if (this.busy || ctx.vitals.dead) {
-      this.candidate = null;
-      return;
-    }
-    const o = ctx.rig.camera.position, d = ctx.rig.dir;
-    const body = ctx.kraken.center(C);
+    this.watch();
+    this.candidate = null;
+    this.sight = this.all.length ? this.aim.past(this.inArms()) : this.aim.hit;
+    if (ctx.vitals.dead || this.lash || this.all.some((h) => h.phase !== 'hold')) return;
+    // With something already in the arms, only what the crosshair is squarely on is worth another.
+    this.candidate = this.look(ctx.kraken.center(C), this.all.length > 0, dt);
+  }
+
+  private look(body: Vector3, strict: boolean, dt: number): Catch | null {
+    const { ctx } = this;
+    const o = ctx.rig.camera.position, d = ctx.rig.dir, h = this.sight;
     let best: Catch | null = null, bs = 1e9;
-    const offer = (c: Catch, s: number) => {
+    const offer = (c: Catch, s: number): void => {
       // A little loyalty stops the bracket flickering between neighbours.
-      const cur = this.candidate;
-      if (cur && cur.kind === c.kind && cur.ref === c.ref) s -= 1.4;
+      if (this.last && this.last.kind === c.kind && this.last.ref === c.ref) s -= 1.4;
       if (s < bs) {
         bs = s;
         best = c;
       }
     };
+    /** How far off the crosshair a point is, as a tangent. */
+    const off = (p: Vector3): number => {
+      const along = B.subVectors(p, o).dot(d);
+      return along < 1 ? 9 : B.addScaledVector(d, -along).length() / along;
+    };
+    const mine = (s: Ship | null): boolean => !!s && this.has(s);
+
     for (const m of ctx.mosas.list) {
-      if (m.state !== 'stunned') continue;
+      if (m.gone || this.has(m)) continue;
       m.node(4, A);
-      if (A.distanceTo(body) > REACH + 5) continue;
-      const along = B.subVectors(A, o).dot(d);
-      const off = B.addScaledVector(d, -along).length() / Math.max(along, 1);
-      if (off < 0.4) offer({ kind: 'mosa', ref: m }, -12 + off * 20);
+      if (!m.alive) {
+        const q = off(A);
+        if (A.distanceTo(body) < REACH && q < (strict ? 0.07 : 0.3)) offer({ kind: 'mosa', ref: m }, -6 + q * 20);
+      } else if (m.state === 'stunned') {
+        const q = off(A);
+        if (A.distanceTo(body) < REACH + 5 && q < (strict ? 0.12 : 0.4)) offer({ kind: 'mosa', ref: m }, -12 + q * 20);
+      } else {
+        let q = 1;
+        for (let i = 0; i < SPINE - 2; i += 2) if (m.node(i, A).distanceTo(body) < REACH) q = Math.min(q, off(A));
+        if (q < (strict ? 0.06 : 0.16)) offer({ kind: 'mosa', ref: m }, 2 + q * 40);
+      }
     }
+
     const p = ctx.crew.pick(o, d, REACH, body);
-    if (p) {
+    if (p && !mine(p.p.ship)) {
       const deck = !!p.p.ship;
-      if (!deck || p.score < 8.2) offer({ kind: 'crew', ref: p.p }, p.score + (deck ? 1 : 0));
+      // Swimming in front of a ship, he is meant if one looks straight at him.
+      const sure = !deck && off(A.copy(p.p.pos).setY(p.p.pos.y + p.p.scale)) < 0.03 && (!h.ship || A.distanceTo(body) < h.dist + 2);
+      if (deck ? p.score < (strict ? 7 : 8.2) : !strict || p.score < 6) offer({ kind: 'crew', ref: p.p }, p.score + (deck ? 1 : sure ? -2 : 0));
     }
+    // Her captain is worth more than she is, to whoever keeps his eyes on him.
+    const m = h.man;
+    const eyed = !!m && !m.dead && !mine(m.ship) && A.copy(m.pos).setY(m.pos.y + m.scale).distanceTo(body) < REACH && off(A) < 0.026;
+    this.stare = eyed ? this.stare + dt : 0;
+    if (m && this.stare > 0.22) offer({ kind: 'crew', ref: m }, 4.4);
     const k = ctx.powder.pick(o, d, REACH, body);
-    if (k) offer({ kind: 'powder', ref: k.keg }, k.score);
+    if (k && !ctx.fleet.ships.some((s) => mine(s) && s.kegs.includes(k.keg))) offer({ kind: 'powder', ref: k.keg }, k.score);
+
     for (const it of ctx.debris.items) {
       if (it.dead || it.held || it.scale < 0.5 || it.age > it.life - 2) continue;
       const q = it.pos.distanceTo(body);
-      if (q > REACH) continue;
+      if (q > REACH + it.radius) continue;
       const along = B.subVectors(it.pos, o).dot(d);
       if (along < 2) continue;
-      const off = Math.max(0, B.addScaledVector(d, -along).length() - it.half * 0.7) / along;
-      if (off < 0.16) offer({ kind: 'debris', ref: it }, off * 60 + q * 0.12 + (it.fuse >= 0 ? -5 : it.kind === 'keg' ? 0 : 1.5));
+      const wide = Math.max(0, B.addScaledVector(d, -along).length() - it.half * 0.7 - it.radius * 0.5) / along;
+      if (wide < (strict ? 0.035 : 0.16)) offer({ kind: 'debris', ref: it }, wide * 60 + q * 0.12 + (it.fuse >= 0 ? -5 : it.kind === 'keg' ? 0 : 1.5));
     }
-    if (this.cd <= 0) {
-      const h = this.aim.hit;
-      if (h.ship && h.ship.alive && h.dist < REACH + 4) {
-        if (h.ship.righting <= 0) offer({ kind: 'ship', ref: h.ship }, 6);
-      }
-      else {
+
+    if (h.kind === 'mast' && h.ship && h.mast && !mine(h.ship) && h.dist < REACH + 4 && !this.has(h.mast)) offer({ kind: 'mast', ref: h.mast, ship: h.ship }, 4.5);
+    if (this.rest <= 0) {
+      if (h.ship && h.ship.solid && h.dist < REACH + 4 && !(strict && h.soft)) {
+        if (h.ship.righting <= 0 && !this.has(h.ship)) offer({ kind: 'ship', ref: h.ship }, h.ship.alive ? 6 : 9);
+      } else if (!strict) {
         const s = ctx.fleet.nearest(body, 24);
-        if (s && s.righting <= 0) {
-          const along = B.subVectors(s.pos, o).dot(d);
-          const off = B.addScaledVector(d, -along).length() / Math.max(along, 1);
-          if (along > 0 && off < 0.42) offer({ kind: 'ship', ref: s }, 7 + off * 14);
-        }
+        const q = s && s.righting <= 0 ? off(s.pos) : 1;
+        if (s && q < 0.42) offer({ kind: 'ship', ref: s }, 7 + q * 14);
       }
     }
-    this.candidate = best;
+    this.last = best;
+    return best;
+  }
+
+  /** The shot that will reach you first, of those coming from somewhere you are looking. */
+  private watch(): void {
+    const { shots, harpoons, kraken, rig, vitals } = this.ctx;
+    this.incoming = null;
+    if (vitals.dead) return;
+    const n = this.next, body = kraken.center(C);
+    let best = 1.15;
+    const weigh = (ref: Shot | Launcher, kind: 'shot' | 'rope', pos: Vector3, t: number): void => {
+      if (t < 0 || t > best || A.subVectors(pos, body).normalize().dot(rig.dir) < -0.2) return;
+      best = t;
+      n.ref = ref;
+      n.kind = kind;
+      n.pos.copy(pos);
+      this.incoming = n;
+    };
+    for (const s of shots.live) if (!this.has(s)) weigh(s, 'shot', s.pos, shots.approach(s, WIDE));
+    for (const h of harpoons.all) if (!this.has(h)) weigh(h, 'rope', h.head, harpoons.approach(h, WIDE));
+    n.t = best;
+    n.ready = best > LATE && best <= SNATCH;
   }
 
   // ---------------------------------------------------------------- verbs
@@ -164,163 +282,309 @@ export class Grab {
   /** Right mouse button: take, or let go. */
   press(): void {
     const { ctx } = this;
-    if (ctx.vitals.dead || ctx.rupture.charging) return;
-    if (this.phase === 'hold') {
-      this.release(false);
+    if (ctx.vitals.dead || ctx.rupture.charging || this.lash) return;
+    if (this.incoming?.ready && this.snatch(this.incoming)) return;
+    const m = this.main;
+    if (m && m.phase !== 'hold') return;
+    if (this.candidate) {
+      if (!this.seize(this.candidate)) this.wanted = 0.25;
       return;
     }
-    if (this.phase !== 'none') return;
-    const c = this.candidate;
-    if (!c) {
-      const a = this.pickArms(1, this.aim.dir);
-      if (!a.length) return;
-      this.arms = a;
-      this.phase = 'lash';
-      this.t = 0;
-      a[0].setTask('reach');
-      a[0].tip(this.from);
-      ctx.events.emit('grabWhiff', { pos: ctx.kraken.body.pos });
-      return;
+    if (m) this.letGo(m);
+    else this.whiff(this.aim.dir);
+  }
+
+  /** An arm closes on nothing. */
+  private whiff(toward: Vector3): void {
+    const [a] = this.pick(1, toward);
+    if (!a) return;
+    this.lash = a;
+    this.lashT = 0;
+    a.setTask('reach');
+    this.ctx.events.emit('grabWhiff', { pos: this.ctx.kraken.body.pos });
+  }
+
+  /** Reach into the path of a shot. */
+  private snatch(n: Incoming): boolean {
+    const { ctx } = this;
+    const c: Catch = n.kind === 'shot' ? { kind: 'shot', ref: n.ref as Shot } : { kind: 'rope', ref: n.ref as Launcher };
+    let arm: Tentacle | null = null, bd = 1e9;
+    for (const a of ctx.kraken.arms) {
+      if ((!a.free && a.task !== 'guard') || a.sore > 0) continue;
+      const d = a.tip(A).distanceTo(n.pos) + (this.all.length && (a.index === 0 || a.index === 7) ? 4 : 0);
+      if (d < bd) {
+        bd = d;
+        arm = a;
+      }
     }
-    A.subVectors(this.position(c, B), ctx.kraken.body.pos);
-    const want = c.kind === 'ship' ? 4 : c.kind === 'mosa' ? 3 : 1;
-    const arms = this.pickArms(want, A);
-    if (!arms.length) return;
-    this.arms = arms;
-    this.what = c;
-    this.phase = 'reach';
-    this.t = 0;
-    this.grip = 1;
-    arms[0].tip(this.from);
-    for (const a of arms) a.setTask('reach');
-    this.carry.copy(ctx.rig.dir);
-    if (c.kind === 'ship') this.wrapStation(c.ref);
-    ctx.events.emit('grabReach', { pos: ctx.kraken.body.pos });
+    if (!arm) return false;
+    ctx.guard.suspend(0.4);
+    this.add(new SmallHold(ctx, this, c), [arm]);
+    return true;
+  }
+
+  private make(c: Catch): Hold {
+    const { ctx } = this, h = this.sight;
+    switch (c.kind) {
+      case 'ship': return new ShipHold(ctx, this, c.ref, h.ship === c.ref ? h.point : null);
+      case 'mast': return new MastHold(ctx, this, c.ref, c.ship, h.mast === c.ref ? h.point : null);
+      case 'mosa': return new BeastHold(ctx, this, c.ref, h.mosa === c.ref ? h.point : null);
+      default: return new SmallHold(ctx, this, c);
+    }
+  }
+
+  private seize(c: Catch): boolean {
+    const { ctx } = this;
+    const h = this.make(c);
+    const arms = this.pick(h.first, new Vector3().subVectors(h.at, ctx.kraken.body.pos));
+    if (!arms.length) return false;
+    h.least = Math.min(h.least, arms.length);
+    if (!this.all.length) this.reins.carry.copy(ctx.rig.dir);
+    this.add(h, arms);
+    this.candidate = null;
+    return true;
+  }
+
+  private add(h: Hold, arms: readonly Tentacle[]): void {
+    this.send(h, arms);
+    this.all.push(h);
+    this.lanes();
+    this.ctx.events.emit('grabReach', { pos: this.ctx.kraken.body.pos });
+  }
+
+  private send(h: Hold, arms: readonly Tentacle[]): void {
+    for (const arm of arms) {
+      arm.setTask('reach');
+      const hand: Hand = { arm, on: false, t: 0, from: arm.tip(new Vector3()), spot: 0, tip: new Vector3() };
+      h.assign(hand);
+      h.hands.push(hand);
+    }
   }
 
   /** Choose arms on the target's side, sparing the two striking arms when possible. */
-  private pickArms(n: number, toward: Vector3): Tentacle[] {
-    const { kraken } = this.ctx;
-    const f = kraken.body;
-    const free = kraken.arms.filter((a) => a.task === 'idle' || a.task === 'guard');
-    return free
-      .map((a) => ({ a, s: outwardOf(a, f, D).dot(toward) / (toward.length() || 1) - (a.index === 0 || a.index === 7 ? 0.9 : 0) }))
+  private pick(n: number, toward: Vector3, spare = false): Tentacle[] {
+    const { kraken } = this.ctx, f = kraken.body;
+    const front = (a: Tentacle): boolean => a.index === 0 || a.index === 7;
+    const l = toward.length() || 1;
+    return kraken.arms
+      .filter((a) => a.free && a.sore <= 0 && !(spare && front(a)))
+      .map((a) => ({ a, s: outwardOf(a, f, D).dot(toward) / l - (front(a) ? 0.9 : 0) }))
       .sort((p, q) => q.s - p.s)
       .slice(0, n)
       .map((x) => x.a);
   }
 
-  private wrapStation(s: Ship): void {
-    const p = s.pieces[0];
-    const at = this.aim.hit.ship === s ? this.aim.hit.point : this.ctx.kraken.body.pos;
-    p.local(at, A);
-    this.station = clamp(A.z, -s.form.half * 0.55, s.form.half * 0.5);
-    p.local(this.ctx.kraken.body.pos, A);
-    this.side = Math.sign(A.x) || 1;
-  }
-
-  release(thrown: boolean): void {
-    const w = this.what;
-    if (this.phase === 'none') return;
-    for (const a of this.arms) if (a.task === 'reach' || a.task === 'hold' || a.task === 'feed') a.setTask('idle');
-    if (w && (this.phase === 'hold' || this.phase === 'feed')) {
-      if (w.kind === 'ship') {
-        w.ref.held = 0;
-        this.cd = thrown ? 0.7 : 0.45;
-      } else if (w.kind === 'debris') {
-        w.ref.held = false;
-        if (!thrown) w.ref.vel.copy(this.tipVel).clampLength(0, 26);
-      } else if (w.kind === 'crew') {
-        if (!w.ref.dead) this.ctx.crew.drop(w.ref, D.copy(this.tipVel).clampLength(0, 20));
-      } else if (w.kind === 'mosa' && !thrown) w.ref.release(null);
-      this.ctx.events.emit('grabRelease', { pos: this.at.clone(), thrown, kind: w.kind });
+  /** Several small things ride side by side; next to something big they ride outside it. */
+  private lanes(): void {
+    const small = this.all.filter((h) => !isBig(h)), big = small.length < this.all.length;
+    const side = (h: Hold): number => h.hands[0]?.arm.side ?? 0;
+    // Two big things are kept apart, one to each side, until you decide otherwise.
+    const { kraken, rig } = this.ctx;
+    const over = (h: Hold): number => A.subVectors(h.at, kraken.body.pos).dot(rig.right);
+    const bulk = this.all.filter(isBig).sort((a, b) => over(a) - over(b));
+    bulk.forEach((h, i) => (h.lane = bulk.length < 2 ? 0 : (i / (bulk.length - 1)) * 2 - 1));
+    if (small.length === 1) small[0].lane = big ? (side(small[0]) >= 0 ? 1.7 : -1.7) : 0;
+    else {
+      small.sort((a, b) => a.slot + side(a) * 0.5 - b.slot - side(b) * 0.5);
+      small.forEach((h, i) => (h.lane = ((i / (small.length - 1)) * 2 - 1) * (big ? 1.8 : 1.15)));
     }
-    this.phase = 'none';
-    this.what = null;
-    this.arms = [];
-    this.squeeze = 0;
   }
 
-  /** Left mouse button while holding. Returns true if it was used for a throw. */
+  /** Left mouse button while holding. Returns true if something was thrown. */
   throwHeld(): boolean {
-    const { ctx } = this;
-    const w = this.what;
-    if (this.phase !== 'hold' || !w || w.kind === 'powder') return false;
-    if (w.kind === 'ship') {
-      if (!this.canHurl) return false;
-      this.hurlShip(w.ref);
+    for (let i = this.all.length - 1; i >= 0; i--) {
+      const h = this.all[i];
+      if (h.phase === 'heave') return true;
+      if (h.phase !== 'hold' || !h.throwable) continue;
+      h.begin('heave');
+      h.mark = null;
+      for (const x of h.hands) x.arm.mode = 'swinging';
+      this.ctx.events.emit('heave', { pos: h.at.clone(), mass: massOf(h) });
       return true;
     }
-    const from = this.at;
-    const target = B.copy(this.aim.point);
-    const h = this.aim.hit;
-    const speed = w.kind === 'crew' ? 46 : w.kind === 'mosa' ? 44 : w.ref && 'kind' in w.ref && w.ref.kind === 'mast' ? 46 : 62;
-    if (h.ship) target.addScaledVector(h.ship.vel, target.distanceTo(from) / speed);
-    A.subVectors(target, from);
-    if (from.y > seaHeight(from.x, from.z) - 1) lob(A, speed, 12, C);
-    else C.copy(A).normalize();
-    const vel = C.multiplyScalar(speed).addScaledVector(ctx.kraken.body.vel, 0.4);
-    const arm = this.arms[0];
-    if (w.kind === 'crew') {
-      this.release(true);
-      ctx.crew.hurl(w.ref, vel);
-      ctx.events.emit('crewScream', { pos: from.clone() });
-    } else if (w.kind === 'debris') {
-      this.release(true);
-      ctx.debris.launch(w.ref, vel);
-    } else {
-      const m = w.ref;
-      this.release(true);
-      m.release(vel.clone());
-    }
-    arm.kick(from, C.normalize().multiplyScalar(70), 24);
-    ctx.kraken.body.vel.addScaledVector(C.normalize(), -3);
-    ctx.rig.punch(C, 0.8);
-    ctx.fx.shake(0.18);
-    return true;
+    return false;
   }
 
-  private hurlShip(s: Ship): void {
-    const { ctx } = this;
-    const w = s.cls.mass * SHIP_G;
-    const v = 31 * Math.sqrt(clamp(ctx.stats.gripForce / (w * 1.6), 0.6, 1)) * Math.sqrt(ctx.stats.throwPower);
-    const h = this.aim.hit;
-    if (h.ship && h.ship !== s) A.copy(h.ship.pos).addScaledVector(h.ship.vel, 1.2).sub(s.pos);
-    else {
-      // Look past the ship in hand for something to hit.
-      const other = this.beyond(s);
-      if (other) A.copy(other.pos).addScaledVector(other.vel, 1.2).sub(s.pos);
-      else A.copy(ctx.rig.flat).multiplyScalar(60).addScaledVector(UP, Math.max(0, ctx.rig.dir.y) * 40);
+  /** The mast of the ship in your arms that you are looking at. Her hull is no hiding place: arms go round it. */
+  ownMast(at?: Vector3): Mast | null {
+    const s = this.main?.what;
+    if (s?.kind !== 'ship') return null;
+    const { rig, kraken } = this.ctx, o = rig.camera.position;
+    // Only a deliberate look at the mast will do; otherwise it is the hull you mean.
+    let best: Mast | null = null, bd = this.anvil(this.main) ? 0.012 : 0.026;
+    for (const m of s.ref.masts) {
+      if (m.state !== 'up' || this.has(m)) continue;
+      const p = s.ref.pieceAt(m.parts.z);
+      for (let k = 0.32; k < 0.95; k += 0.1) {
+        p.world(A.set(0, m.parts.base + m.parts.h * k, m.parts.z), A);
+        const along = B.subVectors(A, o).dot(rig.dir);
+        const off = along < 4 ? 9 : (B.addScaledVector(rig.dir, -along).length() - 1.2) / along;
+        if (off >= bd || A.distanceTo(kraken.body.pos) > REACH + 6) continue;
+        bd = off;
+        best = m;
+        at?.copy(A);
+      }
     }
-    lob(A, v, SHIP_G, B);
-    B.y = Math.max(B.y, 0.34);
-    B.normalize();
-    this.release(true);
-    s.vel.copy(B).multiplyScalar(v);
-    C.crossVectors(UP, B).normalize();
-    s.body.ang.copy(C).multiplyScalar(1.5).addScaledVector(B, rng.range(-0.9, 0.9));
-    s.thrown = 0;
-    s.lastMethod = 'throw';
-    s.pos.y += 0.6;
-    ctx.crew.blast(s, s.pos, B, s.cls.length, 0.9);
-    ctx.kraken.body.vel.addScaledVector(B, -8);
-    ctx.fx.shake(0.4);
-    ctx.rig.punch(B, 1.6);
-    ctx.hitstop(0.07);
-    ctx.slowmo(0.45, 0.35);
-    for (const a of ctx.kraken.arms) a.kick(s.pos, A.copy(B).multiplyScalar(60), 30);
-    ctx.events.emit('shipCreak', { pos: s.pos.clone(), power: 1 });
+    return best;
   }
 
-  /** Another ship roughly ahead, to throw this one at. */
-  private beyond(held: Ship): Ship | null {
+  /** E: whatever is most brutal for the thing in hand. */
+  interact(): boolean {
+    const m = this.main;
+    if (!m || m.phase !== 'hold') return false;
+    const mast = this.ownMast(T);
+    if (mast && m.what.kind === 'ship') {
+      // Her own mast, while the rest of the arms hold her still.
+      const h = new MastHold(this.ctx, this, mast, m.what.ref, T);
+      h.eager = true;
+      const arms = this.pick(1, new Vector3().subVectors(h.at, this.ctx.kraken.body.pos));
+      if (arms.length) {
+        this.add(h, arms);
+        return true;
+      }
+    }
+    const other = this.anvil(m);
+    if (other) {
+      // Both arms' loads are brought together. The lighter does most of the travelling.
+      m.mark = other;
+      m.markT = SLAM;
+      if (isBig(m) && isBig(other)) {
+        other.mark = m;
+        other.markT = SLAM;
+      }
+      for (const h of [m, other]) if (h.mark) for (const x of h.hands) x.arm.mode = 'swinging';
+      this.ctx.events.emit('heave', { pos: m.at.clone(), mass: massOf(m) });
+      return true;
+    }
+    return m.savage();
+  }
+
+  /** With two things in the arms, one of them big: the one to drive the newest into. */
+  anvil(m: Hold | null): Hold | null {
+    if (!m || m.mark || !isSolid(m)) return null;
+    for (const o of this.all) if (o !== m && o.phase === 'hold' && isSolid(o) && (isBig(o) || isBig(m))) return o;
+    return null;
+  }
+
+  /** Open the arms round one thing. */
+  private letGo(h: Hold): void {
+    if (h.held) {
+      h.drop();
+      this.ctx.events.emit('grabRelease', { pos: h.at.clone(), thrown: false, kind: h.tag, mass: 0 });
+    } else h.loose();
+    this.finish(h);
+  }
+
+  /** Open all of them, at once. */
+  release(_thrown = false): void {
+    for (const h of [...this.all]) this.letGo(h);
+    this.endLash();
+  }
+
+  private endLash(): void {
+    if (this.lash?.task === 'reach') this.lash.setTask('retract');
+    this.lash = null;
+  }
+
+  /** One catch is done with: its arms go home. */
+  finish(h: Hold): void {
+    const i = this.all.indexOf(h);
+    if (i < 0) return;
+    this.all.splice(i, 1);
+    for (const o of this.all) if (o.mark === h) o.mark = null;
+    for (const x of h.hands) {
+      h.parted(x);
+      if (x.arm.task === 'reach' || x.arm.task === 'hold' || x.arm.task === 'feed') x.arm.setTask('retract');
+    }
+    h.hands.length = 0;
+    this.lanes();
+  }
+
+  /** The same arms, now round something else. */
+  swap(old: Hold, h: Hold): void {
+    const i = this.all.indexOf(old);
+    if (i < 0) return;
+    this.all[i] = h;
+    old.hands.length = 0;
+    this.lanes();
+    h.slot = h.lane;
+  }
+
+  // ---------------------------------------------------------------- where things go
+
+  /** The place a held thing hangs: `dist` metres out along the gaze and `slot` places of `step` metres to the right. */
+  point(out: Vector3, dist: number, slot: number, step = 2.8): Vector3 {
+    const { kraken, rig } = this.ctx;
+    return kraken.center(out).addScaledVector(this.reins.carry, dist).addScaledVector(UP, 2.2).addScaledVector(rig.right, slot * step);
+  }
+
+  /** Everything the crosshair should look past. */
+  inArms(): ReadonlySet<unknown> {
+    this.refs.clear();
+    for (const h of this.all) this.refs.add(h.what.ref);
+    return this.refs;
+  }
+
+  /**
+   * Direction in which something must leave `from` to meet what the crosshair covers, looking past whatever is in
+   * the arms. An animal that has thrown things all its life knows how they fly, through water and through air: the
+   * throw is tried out ahead of time, and corrected until it lands.
+   */
+  throwLine(from: Vector3, speed: number, f: Flight, out: Vector3): Vector3 {
+    const h = this.aim.past(this.inArms()), { body } = this.ctx.kraken;
+    T.copy(h.point);
+    if (h.kind === 'ship' && h.ship) {
+      // Into her side, not at the line of the rail.
+      const s = h.ship, p = s.pieceNear(T);
+      p.local(T, B);
+      B.y = Math.min(B.y, s.form.deck(s.form.t(B.z)) * 0.5);
+      B.x *= 0.6;
+      p.world(B, T);
+    }
+    if (h.ship) A.copy(h.ship.vel);
+    else if (h.mosa) A.copy(h.mosa.dir).multiplyScalar(h.mosa.speed);
+    else A.set(0, 0, 0);
+    let time = T.distanceTo(from) / speed, up = 0;
+    const surf0 = seaHeight(from.x, from.z), surf1 = seaHeight(T.x, T.z);
+    for (let n = 0; n < 5; n++) {
+      D.copy(T).addScaledVector(A, Math.min(2.5, time));
+      const far = Math.hypot(D.x - from.x, D.z - from.z);
+      out.subVectors(D, from);
+      if (far < 4) return out.normalize();
+      out.y += up;
+      out.normalize();
+      // One rehearsal: how high is it when it gets there?
+      B.copy(from);
+      C.copy(out).multiplyScalar(speed).addScaledVector(body.vel, 0.4);
+      const dt = 1 / 60;
+      let went = 0, t = 0;
+      while (went < far && t < 2.6) {
+        if (B.y < surf0 + (surf1 - surf0) * (went / far)) {
+          C.multiplyScalar(Math.exp(-f.drag * dt) / (1 + (C.length() / f.glide) * dt));
+          C.y -= f.sea * dt;
+        } else C.y -= f.air * dt;
+        B.addScaledVector(C, dt);
+        went = Math.hypot(B.x - from.x, B.z - from.z);
+        t += dt;
+      }
+      time = t;
+      up = clamp(up + D.y - B.y + Math.max(0, far - went) * 0.35, -far, far);
+    }
+    return out;
+  }
+
+  /** The ship something heavy would be thrown at: under the crosshair, or roughly ahead. */
+  quarry(): Ship | null {
+    const held = this.inArms(), h = this.aim.past(held);
+    if (h.ship) return h.ship;
+    const { fleet, kraken, rig } = this.ctx;
     let best: Ship | null = null, bd = 0.8;
-    for (const o of this.ctx.fleet.ships) {
-      if (o === held || !o.alive) continue;
-      A.subVectors(o.pos, this.ctx.kraken.body.pos);
+    for (const o of fleet.ships) {
+      if (held.has(o) || !o.alive) continue;
+      A.subVectors(o.pos, kraken.body.pos);
       const d = Math.hypot(A.x, A.z);
       if (d > 92) continue;
-      const f = (A.x * this.ctx.rig.flat.x + A.z * this.ctx.rig.flat.z) / d;
+      const f = (A.x * rig.flat.x + A.z * rig.flat.z) / d;
       if (f > bd) {
         bd = f;
         best = o;
@@ -329,393 +593,140 @@ export class Grab {
     return best;
   }
 
-  /** E: whatever is most brutal for the thing in hand. */
-  interact(): boolean {
-    const { ctx } = this;
-    const w = this.what;
-    if (this.phase !== 'hold' || !w || w.kind === 'powder') return false;
-    if (w.kind === 'crew') {
-      this.phase = 'feed';
-      this.t = 0;
-      for (const a of this.arms) a.setTask('feed');
-      return true;
-    }
-    if (w.kind === 'debris') {
-      const d = w.ref;
-      if (d.kind === 'keg') return this.throwHeld();
-      this.release(true);
-      d.held = false;
-      ctx.debris.crush(d);
-      ctx.events.emit('crush', { pos: d.pos.clone() });
-      return true;
-    }
-    if (this.squeezeCd > 0) return true;
-    this.squeezeCd = 0.5;
-    this.squeeze = 1;
-    const at = this.at.clone();
-    ctx.events.emit('crush', { pos: at });
-    ctx.fx.shake(0.3);
-    ctx.hitstop(0.05);
-    for (const a of this.arms) a.flash = 1;
-    if (w.kind === 'mosa') {
-      this.grip -= 0.12;
-      ctx.mosas.hurt(w.ref, 48 * ctx.stats.crush, at, UP.clone(), 'crush', 0);
-      if (!w.ref.alive) this.release(true);
-      return true;
-    }
-    const s = w.ref;
-    this.grip -= 0.07;
-    // Ribs crack where the arms bite.
-    for (let i = 0; i < this.arms.length; i++) {
-      if (!s.alive) break;
-      const z = clamp(this.station + this.spread(i, s), -s.form.half * 0.8, s.form.half * 0.8);
-      const x = (i % 2 ? 1 : -1) * s.form.beam(s.form.t(z));
-      s.pieces[0].world(A.set(x, s.form.freeboard * 0.2, z), A);
-      const pos = A.clone();
-      s.hit({ pos, dir: B.subVectors(s.pos, pos).normalize().clone(), amount: (30 * ctx.stats.crush) / this.arms.length / Math.max(0.45, 1 - s.cls.armor), impulse: 0, method: 'crush', heavy: i === 0 });
-      ctx.fx.woodBurst(pos, B.negate(), 0.9);
-    }
-    ctx.vitals.gain(3);
-    if (!s.alive) this.release(true);
-    return true;
-  }
-
   // ---------------------------------------------------------------- simulation
 
-  private spread(i: number, s: Ship): number {
-    const n = this.arms.length;
-    return ((i + 0.5) / n - 0.5) * Math.min(s.cls.length * 0.5, 15);
-  }
-
   step(dt: number): void {
-    this.t += dt;
-    this.cd -= dt;
-    this.squeezeCd -= dt;
-    this.squeeze = Math.max(0, this.squeeze - dt * 3.4);
-    if (this.phase === 'none') return;
-    const { ctx } = this;
-    const w = this.what;
-    // Let go of anything that no longer exists.
-    if (w && !this.valid(w)) {
-      this.release(true);
-      return;
-    }
+    const { ctx, reins } = this;
+    this.rest -= dt;
+    this.wanted -= dt;
+    if (this.lash && (this.lashT += dt) > LASH) this.endLash();
     const k = 1 - Math.exp(-6.5 * dt);
-    A.copy(ctx.rig.dir);
-    if (w?.kind === 'ship') {
-      // Hoisting and drowning exaggerate the gaze: a glance up is enough to raise a hull clear of the sea.
-      const p = clamp((ctx.rig.pitch - NEUTRAL_PITCH) * 1.4 - 0.08, -1.35, 1.25);
-      A.copy(ctx.rig.flat).multiplyScalar(Math.cos(p)).setY(Math.sin(p));
-    }
-    this.carry.lerp(A, k).normalize();
-    if (w) this.position(w, this.at);
-    if (this.phase === 'reach') this.checkLatch(w!);
-    else if (this.phase === 'hold') this.hold(w!, dt);
-    else if (this.phase === 'feed') this.feed(w!);
-    else if (this.phase === 'lash' && this.t > 0.42) this.release(false);
+    A.copy(reins.carry);
+    reins.carry.lerp(ctx.rig.dir, k).normalize();
+    reins.turn = damp(reins.turn, A.angleTo(reins.carry) / dt, 12, dt);
+    const p = clamp((ctx.rig.pitch - NEUTRAL_PITCH) * 1.4 - 0.08, -1.35, 1.25);
+    A.copy(ctx.rig.flat).multiplyScalar(Math.cos(p)).setY(Math.sin(p));
+    reins.haul.lerp(A, k).normalize();
+    if (this.wanted > 0 && this.candidate && this.seize(this.candidate)) this.wanted = 0;
+    if (!this.all.length) return;
+    this.round.length = 0;
+    this.round.push(...this.all);
+    for (const h of this.round) if (this.all.includes(h)) this.run(h, dt);
   }
 
-  private valid(w: Catch): boolean {
-    if (w.kind === 'ship') return w.ref.alive && w.ref.righting <= 0;
-    if (w.kind === 'mosa') return w.ref.alive && (this.phase === 'reach' ? w.ref.state === 'stunned' : w.ref.state === 'held');
-    return w.kind === 'powder' ? !w.ref.gone : !w.ref.dead;
-  }
-
-  private checkLatch(w: Catch): void {
+  private run(h: Hold, dt: number): void {
     const { ctx } = this;
-    const a = this.arms[0];
-    const min = w.kind === 'ship' ? 0.3 : 0.16;
-    if (this.t < min) return;
-    let near = false;
-    if (w.kind === 'ship') {
-      // Latched when at least two arms are truly touching hull.
-      let n = 0;
-      for (const arm of this.arms) {
-        for (let i = 9; i < 21; i += 2) {
-          arm.node(i, A);
-          if (w.ref.contains(w.ref.pieces[0].local(A, B), 2.4)) {
-            n++;
-            break;
-          }
-        }
+    h.t += dt;
+    h.squeeze = Math.max(0, h.squeeze - dt * 3.4);
+    h.slot += (h.lane - h.slot) * (1 - Math.exp(-4.5 * dt));
+    if (h.mark && (h.markT -= dt) <= 0) h.mark = null;
+    for (const x of h.hands) x.t += dt;
+    // Let go of anything that no longer exists.
+    if (!h.valid()) {
+      h.loose();
+      this.finish(h);
+      return;
+    }
+    h.locate();
+    if (h.phase === 'reach') {
+      this.latch(h);
+      return;
+    }
+    this.recruit(h, dt);
+    if (!h.on) {
+      this.letGo(h);
+      return;
+    }
+    if (h.phase === 'hold') h.carry(dt);
+    else if (h.phase === 'heave') h.heave(dt);
+    else h.feed(dt);
+    if (!this.all.includes(h)) return;
+    if (h.over) {
+      h.loose();
+      this.finish(h);
+    } else if (h.grip <= 0) {
+      ctx.events.emit('gripLost', { pos: h.at.clone() });
+      h.slip();
+      this.finish(h);
+    }
+  }
+
+  private latch(h: Hold): void {
+    const { ctx } = this;
+    for (const x of h.hands) if (!x.on && h.reaches(x)) x.on = true;
+    if (h.on >= h.least) {
+      if (h.take()) {
+        h.begin('hold');
+        for (const x of h.hands) if (x.on) x.arm.setTask('hold');
+        h.locate();
+        ctx.events.emit('grabLatch', { pos: h.at.clone(), kind: h.tag });
+        return;
       }
-      near = n >= Math.min(2, this.arms.length);
-    } else near = a.tip(A).distanceTo(this.at) < (w.kind === 'mosa' ? 5 : 2.7);
-    if (near && w.kind === 'powder') {
-      // The lashings snap and it is just a keg in the hand, still burning if it was.
-      const d = ctx.powder.pluck(w.ref);
-      if (d) {
-        this.what = w = { kind: 'debris', ref: d };
-        ctx.fx.splinters.burst(d.pos, UP, 4, 8, 0.6);
-      } else near = false;
-    }
-    if (near) {
-      this.phase = 'hold';
-      this.t = 0;
-      for (const arm of this.arms) arm.setTask('hold');
-      if (w.kind === 'ship') {
-        w.ref.held = this.arms.length;
-        w.ref.sinceHit = 0;
-        ctx.awareness.reveal(3);
-        ctx.fx.shake(0.22);
-        ctx.fx.woodBurst(this.arms[0].node(16, A), UP, 0.9);
-      } else if (w.kind === 'mosa') w.ref.hold();
-      else if (w.kind === 'crew') ctx.crew.seize(w.ref);
-      else if (w.kind === 'debris') w.ref.held = true;
-      this.lastTip.copy(this.at);
-      ctx.events.emit('grabLatch', { pos: this.at.clone(), kind: w.kind === 'mosa' ? 'mosasaur' : w.kind === 'powder' || (w.kind === 'debris' && w.ref.kind === 'keg') ? 'keg' : w.kind });
-    } else if (this.t > (w.kind === 'ship' ? 0.75 : 0.6)) {
-      ctx.events.emit('grabWhiff', { pos: this.at.clone() });
-      this.release(false);
-    }
+    } else if (h.t < h.patience) return;
+    const near = h.at.clone();
+    h.loose();
+    this.finish(h);
+    ctx.events.emit('grabWhiff', { pos: near });
   }
 
-  private hold(w: Catch, dt: number): void {
-    if (w.kind === 'powder') return;
-    if (w.kind === 'ship') {
-      this.holdShip(w.ref, dt);
-      return;
-    }
-    const { ctx } = this;
-    if (w.kind === 'mosa') {
-      this.holdPoint(D, 13);
-      w.ref.grip.lerp(D, 1 - Math.exp(-7 * dt));
-      this.grip -= dt / 3.6;
-      if (this.grip <= 0) {
-        const m = w.ref;
-        this.release(false);
-        m.release(null);
-        m.t = 99;
-        ctx.events.emit('gripLost', { pos: this.at.clone() });
+  /** Arms still on their way, and others coming to help. */
+  private recruit(h: Hold, dt: number): void {
+    for (let i = h.hands.length - 1; i >= 0; i--) {
+      const x = h.hands[i];
+      if (x.arm.task !== 'hold' && x.arm.task !== 'reach' && x.arm.task !== 'feed') {
+        // Something else wanted this arm more.
+        if (x.on) h.parted(x);
+        h.hands.splice(i, 1);
+        continue;
       }
-      return;
+      if (x.on) continue;
+      if (h.reaches(x)) {
+        x.on = true;
+        x.t = 0;
+        x.arm.setTask('hold');
+        x.arm.flash = 0.7;
+        h.grasped(x);
+        this.ctx.events.emit('grip', { pos: x.arm.tip(new Vector3()), kind: h.tag });
+      } else if (x.t > 0.95) {
+        h.hands.splice(i, 1);
+        x.arm.setTask('retract');
+        h.join = 0.4;
+      }
     }
-    // One arm, one small thing: it goes where the tip goes.
-    this.arms[0].tip(A);
-    this.tipVel.subVectors(A, this.lastTip).multiplyScalar(1 / dt);
-    this.lastTip.copy(A);
-    if (w.kind === 'debris') {
-      w.ref.pos.copy(A);
-      w.ref.prev.copy(A);
-    } else ctx.crew.carry(w.ref, A);
-  }
-
-  /** Where a held thing should hang, given where you are looking. */
-  private holdPoint(out: Vector3, dist: number): Vector3 {
-    const { kraken } = this.ctx;
-    return kraken.center(out).addScaledVector(this.carry, dist).addScaledVector(UP, 2.2);
-  }
-
-  private holdShip(s: Ship, dt: number): void {
-    const { ctx } = this;
-    const { stats, kraken } = ctx;
-    const b = s.body, m = b.mass;
-    const up = Math.max(0, this.carry.y);
-    const dist = 9.5 + s.cls.beam * 0.55 + s.cls.height * 0.3 + up * (7 + s.cls.height * 0.5);
-    kraken.center(D).addScaledVector(this.carry, dist);
-    // Pull as hard as the arms allow; heavier hulls simply answer more slowly.
-    A.subVectors(D, s.pos).multiplyScalar(3).clampLength(0, 26);
-    A.sub(b.vel).multiplyScalar(m * 4.6);
-    // Carry whatever share of her weight the sea no longer does.
-    A.y += m * SHIP_G * (1 - s.pieces[0].borne);
-    const max = stats.gripForce * (this.arms.length / 4) * saturate(this.t * 3 + 0.3);
-    const light = this.canHurl;
-    if (light) {
-      // Strength goes into the lift first, so a hoisted hull really leaves the water.
-      F.set(A.x, 0, A.z);
-      const fy = clamp(A.y, -max, max);
-      F.clampLength(0, Math.max(max * 0.45, Math.sqrt(max * max - fy * fy))).setY(fy);
-      b.addForce(F);
-      b.ang.multiplyScalar(Math.exp(-1.6 * dt));
-    } else {
-      F.copy(A).clampLength(0, max);
-      // Hauling on the near rail rolls a big hull toward you.
-      const z = this.station, t = s.form.t(z);
-      s.pieces[0].world(B.set(this.side * s.form.beam(t) * 0.86, s.form.deck(t) * 0.85, z), B);
-      b.addForceAt(F, B);
-    }
-    kraken.body.vel.addScaledVector(F, (-0.42 / KRAKEN_MASS) * dt);
-    this.tether(s, dist + 4, max, dt);
-
-    // Constriction, and a crew hacking at your arms.
-    const squeezeDps = (5.5 + 3 * stats.gripLevel) * dt;
-    s.hp -= Math.min(squeezeDps, Math.max(0, s.hp - 1));
-    s.sinceHit = 0;
-    // A sound ship has the hands and the planks to cut itself free. Batter it first and it stays held.
-    const fight = 0.2 + 0.8 * Math.pow(s.hp / s.maxHp, 1.4);
-    this.grip -= ((s.cls.resist / 100) * fight * (0.35 + 0.65 * s.morale) * stats.gripDrain * ctx.tuning.resist) * dt;
-    this.strainT += dt * (1 + (1 - this.grip) * 2);
-    if (this.strainT > 1.3) {
-      this.strainT = 0;
-      ctx.events.emit('shipCreak', { pos: s.pos.clone(), power: 0.4 });
-      if (s.hands > 0) ctx.fx.blood(this.arms[rng.int(0, this.arms.length - 1)].node(17, A), 0.25);
-    }
-    if (this.grip <= 0) {
-      ctx.events.emit('gripLost', { pos: this.at.clone() });
-      this.release(false);
-      this.cd = 1.4;
-      A.subVectors(s.pos, kraken.body.pos).setY(0).normalize();
-      b.vel.addScaledVector(A, 5);
-    } else if (s.pos.distanceTo(kraken.body.pos) > 44 + s.cls.beam) {
-      ctx.events.emit('gripLost', { pos: this.at.clone() });
-      this.release(false);
-    }
-  }
-
-  /**
-   * Arms are not elastic. Past their length the ship is hauled with everything the grip can bear,
-   * and whatever it cannot move holds the Kraken back instead.
-   */
-  private tether(s: Ship, length: number, max: number, dt: number): void {
-    const k = this.ctx.kraken.body;
-    A.subVectors(s.pos, k.pos);
-    const d = A.length(), over = d - length;
-    if (over <= 0) return;
-    A.multiplyScalar(1 / d);
-    const pull = Math.min(over / 5, 1);
-    s.body.addForce(B.copy(A).multiplyScalar(-max * 1.5 * pull));
-    const away = -k.vel.dot(A) + s.vel.dot(A);
-    if (away > 0) k.vel.addScaledVector(A, away * (1 - Math.exp(-14 * pull * dt)));
-    k.vel.addScaledVector(A, over * 1.6 * dt);
-  }
-
-  private feed(w: Catch): void {
-    if (w.kind !== 'crew') {
-      this.release(false);
-      return;
-    }
-    const { ctx } = this;
-    this.arms[0].tip(A);
-    ctx.crew.carry(w.ref, A);
-    if (this.t < 0.36) return;
-    const heal = 14 * ctx.stats.devour;
-    ctx.vitals.heal(heal);
-    ctx.vitals.gain(6 * ctx.stats.devour);
-    ctx.fx.blood(A, 1.8);
-    ctx.fx.shake(0.12);
-    ctx.kraken.body.squash = Math.min(0.3, ctx.kraken.body.squash + 0.14);
-    w.ref.dead = true;
-    ctx.events.emit('devour', { pos: A.clone(), heal });
-    this.release(true);
+    if (!h.on || h.phase !== 'hold' || h.hands.length >= h.want) return;
+    h.join -= dt;
+    if (h.join > 0) return;
+    h.join = rng.range(0.24, 0.42);
+    const arms = this.pick(1, new Vector3().subVectors(h.at, this.ctx.kraken.body.pos), true);
+    if (arms.length) this.send(h, arms);
   }
 
   // ---------------------------------------------------------------- poses
 
   pose(): void {
-    if (this.phase === 'none') return;
-    const { kraken, rig } = this.ctx;
-    const f = kraken.body;
-    if (this.phase === 'lash') {
-      const a = this.arms[0];
-      const u = Math.sin(saturate(this.t / 0.42) * Math.PI);
-      rootOf(a, f, pts[0]);
-      outwardOf(a, f, A);
-      pts[1].copy(pts[0]).addScaledVector(A, 4).addScaledVector(this.aim.dir, 3);
-      pts[3].copy(kraken.center(B)).addScaledVector(this.aim.dir, 8 + 17 * u);
-      pts[2].lerpVectors(pts[1], pts[3], 0.55).addScaledVector(UP, 1.5);
-      poseCurve(a, pts.slice(0, 4), 600, 420);
-      return;
-    }
-    const w = this.what!;
-    if (w.kind === 'ship') {
-      this.arms.forEach((a, i) => this.poseWrap(a, i, w.ref));
-      return;
-    }
-    if (w.kind === 'mosa') {
-      this.arms.forEach((a, i) => this.poseCoil(a, i, w.ref));
-      return;
-    }
-    const a = this.arms[0];
+    if (this.lash) this.poseLash(this.lash);
+    for (const h of this.all) for (let i = 0; i < h.hands.length; i++) h.pose(h.hands[i], i);
+  }
+
+  private poseLash(a: Tentacle): void {
+    const { kraken } = this.ctx, f = kraken.body;
+    const u = Math.sin(saturate(this.lashT / LASH) * Math.PI);
     rootOf(a, f, pts[0]);
     outwardOf(a, f, A);
-    if (this.phase === 'reach') {
-      const u = easeInOut(this.t / 0.2);
-      pts[3].lerpVectors(this.from, this.at, u);
-      pts[1].copy(pts[0]).addScaledVector(A, 4.5);
-      pts[2].lerpVectors(pts[1], pts[3], 0.6).addScaledVector(UP, 1.6);
-      poseCurve(a, pts.slice(0, 4), 900, 900);
-    } else if (this.phase === 'feed') {
-      const u = smoothstep(0, 0.3, this.t);
-      const beak = B.copy(f.pos).addScaledVector(f.axis, -4.2).addScaledVector(f.fwd, 0.8);
-      pts[1].copy(pts[0]).addScaledVector(A, 6).addScaledVector(f.axis, -2);
-      pts[3].lerpVectors(this.lastTip, beak, u);
-      pts[2].copy(pts[3]).addScaledVector(A, 5 * (1 - u * 0.4)).addScaledVector(f.axis, -5);
-      poseCurve(a, pts.slice(0, 4), 600, 520);
-    } else {
-      this.holdPoint(pts[3], 11.5).addScaledVector(rig.right, (a.side > 0 ? 1 : -1) * 2.6);
-      pts[1].copy(pts[0]).addScaledVector(A, 5.5);
-      pts[2].copy(pts[3]).addScaledVector(this.carry, -4).addScaledVector(UP, -2.6);
-      const heavy = w.kind === 'debris' && w.ref.kind === 'mast';
-      poseCurve(a, pts.slice(0, 4), heavy ? 260 : 420, heavy ? 90 : 230);
-    }
+    pts[1].copy(pts[0]).addScaledVector(A, 4).addScaledVector(this.aim.dir, 3);
+    pts[3].copy(kraken.center(B)).addScaledVector(this.aim.dir, 8 + 17 * u);
+    pts[2].lerpVectors(pts[1], pts[3], 0.55).addScaledVector(UP, 1.5);
+    poseCurve(a, pts, 600, 420);
   }
 
-  /** Lay an arm around the hull's own cross-section: over the deck or under the keel. */
-  private poseWrap(a: Tentacle, i: number, s: Ship): void {
-    const { kraken } = this.ctx;
-    const p = s.pieces[0], form = s.form;
-    const z = clamp(this.station + this.spread(i, s), -form.half * 0.86, form.half * 0.8);
-    const t = form.t(z), hb = form.beam(t), deck = s.deckAt(z), keel = form.keel(t);
-    const over = i % 2 === 0;
-    const sd = this.side;
-    const pad = 0.55 - this.squeeze * 0.5;
-    const big = s.cls.beam > 10;
-    rootOf(a, kraken.body, pts[0]);
-    outwardOf(a, kraken.body, A);
-    const sway = Math.sin(this.t * 3 + i * 2) * 0.25;
-    if (over) {
-      pts[2].set(sd * (hb + 1.1 + pad), deck + 0.6, z);
-      pts[3].set(sd * hb * 0.35, deck + 1.5 + pad + (big ? 0.4 : 0), z + sway);
-      pts[4].set(-sd * hb * (big ? 0.25 : 0.75), deck + 1.2 + pad, z + 0.5);
-      pts[5].set(-sd * (hb + 0.7 + pad) * (big ? 0.55 : 1), big ? deck + 0.9 : deck * 0.35, z + 1.1);
-      pts[6].set(-sd * hb * (big ? 0.4 : 0.8), big ? deck + 0.8 : keel * 0.5, z + 2.1 + sway);
-    } else {
-      pts[2].set(sd * (hb + 1 + pad), keel * 0.35, z);
-      pts[3].set(sd * hb * 0.45, keel - 0.7 - pad, z + sway);
-      pts[4].set(-sd * hb * 0.6, keel - 0.4 - pad, z - 0.5);
-      pts[5].set(-sd * (hb + 0.9 + pad) * (big ? 0.8 : 1), big ? keel * 0.8 : keel * 0.1, z - 1);
-      pts[6].set(-sd * (hb + 0.5 + pad), big ? keel * 0.3 : deck * 0.9, z - 1.9 + sway);
-    }
-    for (let j = 2; j < 7; j++) p.world(pts[j], pts[j]);
-    pts[1].lerpVectors(pts[0], pts[2], 0.45).addScaledVector(A, 2.4).addScaledVector(UP, over ? 2 : -1.6);
-    const k = this.phase === 'reach' ? 620 : 900;
-    poseCurve(a, pts, k, k * 0.75);
-  }
-
-  private poseCoil(a: Tentacle, i: number, m: Mosa): void {
-    const { kraken } = this.ctx;
-    rootOf(a, kraken.body, pts[0]);
-    outwardOf(a, kraken.body, A);
-    const n0 = 3 + i * 2;
-    m.node(n0, B);
-    m.node(n0 + 1, C);
-    const ax = D.subVectors(C, B).normalize();
-    const u = F.crossVectors(ax, UP);
-    if (u.lengthSq() < 0.05) u.set(1, 0, 0);
-    u.normalize();
-    const v = new Vector3().crossVectors(ax, u);
-    const r = 1.9 * m.scale - this.squeeze * 0.5;
-    const turn = i % 2 ? 1 : -1;
-    for (let j = 0; j < 5; j++) {
-      const th = turn * (j * 1.45 + i);
-      pts[2 + j].copy(B).addScaledVector(u, Math.cos(th) * r).addScaledVector(v, Math.sin(th) * r).addScaledVector(ax, j * 0.75);
-    }
-    pts[1].lerpVectors(pts[0], pts[2], 0.45).addScaledVector(A, 2.5);
-    poseCurve(a, pts, 700, 620);
-  }
-
-  /** Camera pull-back so a hoisted ship stays in frame. */
-  get pull(): number {
-    if (this.phase !== 'hold' || !this.what) return 0;
-    if (this.what.kind === 'ship') return 6 + this.what.ref.cls.length * 0.16;
-    return this.what.kind === 'mosa' ? 5 : 0;
-  }
-
-  /** Drop the smoothing state (new run). */
+  /** Drop everything (new run). */
   reset(): void {
-    this.release(false);
-    this.cd = 0;
-    this.carry.copy(this.ctx.rig.dir);
-    this.grip = damp(1, 1, 1, 1);
+    this.release();
+    this.rest = this.wanted = 0;
+    this.candidate = this.last = null;
+    this.incoming = null;
+    this.reins.carry.copy(this.ctx.rig.dir);
+    this.reins.haul.copy(this.ctx.rig.dir);
+    this.reins.turn = 0;
   }
 }

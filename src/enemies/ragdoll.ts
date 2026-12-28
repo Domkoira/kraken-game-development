@@ -46,6 +46,8 @@ const ITER = 4;
 const G = 15;
 const FRICTION = 0.55;
 const FASTEST = 30;
+/** Fastest a hand or a foot goes compared with the rest of him, once he is among the planks. */
+const LIMB = 16;
 /** The joint each point hangs from. */
 const PARENT = [SH, -1, -1, -1, -1, SH, SH + 1, EL, EL + 1, HP, HP + 1, KN, KN + 1];
 
@@ -77,6 +79,12 @@ const XL = new Vector3();
 const E1 = new Vector3();
 const E2 = new Vector3();
 
+/** A hand on something: where it is now, and where it is going to be. */
+interface Grip {
+  at: Vector3;
+  to: Vector3;
+}
+
 export class Ragdoll {
   /** Positions and velocities in the world, xyz interleaved. */
   readonly x = new Float64Array(PTS * 3);
@@ -91,11 +99,13 @@ export class Ragdoll {
   /** Pull toward head up, feet down. */
   poise = 0;
   /** What his limbs are trying to do. */
-  readonly gait: Bearing = { lift: 2.2, stride: 0.8, phase: 0, flail: 0.95, crouch: 0, afloat: true, aiming: false };
+  readonly gait: Bearing = { lift: 2.2, stride: 0.8, phase: 0, flail: 0.95, crouch: 0, afloat: true, aiming: false, crawl: 0, point: false };
   /** Above 1 he floats. */
   buoyancy = 1.12;
   /** Held here, if anything is holding him. */
   pin: Vector3 | null = null;
+  /** What each hand has hold of, left first, in the space the body is solved in: the ship's, or the world's without one. */
+  private readonly grips: [Grip | null, Grip | null] = [null, null];
 
   /** Hardest knock against a ship this step, metres per second, and where. */
   knock = 0;
@@ -118,10 +128,27 @@ export class Ragdoll {
     this.v.fill(0);
     this.ground = 0;
     this.pin = null;
+    this.grips[0] = this.grips[1] = null;
     this.will = 1;
     this.poise = 0;
     this.buoyancy = 1.12;
     this.touching = this.knock = this.slip = 0;
+  }
+
+  /** Take hold with hand `s`, reaching from where it is. Both places in solving space. */
+  hold(s: 0 | 1, from: Vector3, to: Vector3): void {
+    this.grips[s] = { at: from.clone(), to: to.clone() };
+  }
+  /** Open both hands. */
+  letGo(): void {
+    this.grips[0] = this.grips[1] = null;
+  }
+  get clinging(): boolean {
+    return !!(this.grips[0] || this.grips[1]);
+  }
+  hand(s: 0 | 1, out: Vector3): Vector3 {
+    const { x } = this, j = (HA + s) * 3;
+    return out.set(x[j], x[j + 1], x[j + 2]);
   }
 
   /** Middle of the chest and hips. */
@@ -210,6 +237,8 @@ export class Ragdoll {
     for (let i = 0; i < PTS * 3; i++) P[i] = x[i] + v[i] * dt;
     DEEP.fill(0);
     near.length = 0;
+    /** How fast he is going across the ship, before anything stops him. */
+    let brisk = 0;
     let e: ArrayLike<number> | null = null;
     if (g) {
       if (this.ground !== g.id) {
@@ -218,6 +247,8 @@ export class Ragdoll {
       }
       const { mat, inv } = g.piece.body, c = g.piece.com;
       g.piece.body.pointVel(this.centre(V), W);
+      this.velocity(X).sub(W);
+      brisk = X.length();
       for (let i = 0; i < PTS; i++) MOST[i] = (0.03 + Math.hypot(v[i * 3] - W.x, v[i * 3 + 1] - W.y, v[i * 3 + 2] - W.z) * dt * 1.2) * 0.6;
       e = mat.elements;
       const n = inv.elements;
@@ -240,8 +271,24 @@ export class Ragdoll {
       py = pin.y;
       pz = pin.z;
     }
-    for (let k = 0; k < ITER; k++) {
+    const { grips } = this;
+    for (const h of grips) if (h) {
+      const d = V.subVectors(h.to, h.at).length();
+      h.at.addScaledVector(V, Math.min(1, (9 * dt) / Math.max(d, 1e-3)));
+    }
+    const hanging = this.clinging;
+    for (let k = 0; k < (hanging ? ITER + 3 : ITER); k++) {
       this.bones(scale);
+      if (hanging) for (let s = 0; s < 2; s++) {
+        const h = grips[s];
+        if (!h) continue;
+        // The hand does not move, so the arm and the shoulder have to come to it.
+        const j = (HA + s) * 3, e = (EL + s) * 3, b = (SH + s) * 3;
+        const dx = h.at.x - P[j], dy = h.at.y - P[j + 1], dz = h.at.z - P[j + 2];
+        P[j] += dx; P[j + 1] += dy; P[j + 2] += dz;
+        P[e] += dx * 0.7; P[e + 1] += dy * 0.7; P[e + 2] += dz * 0.7;
+        P[b] += dx * 0.35; P[b + 1] += dy * 0.35; P[b + 2] += dz * 0.35;
+      }
       if (pin) {
         const dx = px - (P[3] + P[6] + P[9] + P[12]) / 4, dy = py - (P[4] + P[7] + P[10] + P[13]) / 4, dz = pz - (P[5] + P[8] + P[11] + P[14]) / 4;
         for (let i = 3; i < 15; i += 3) {
@@ -250,7 +297,15 @@ export class Ragdoll {
           P[i + 2] += dz;
         }
       }
-      if (g) for (let i = 0; i < PTS; i++) this.collide(i, SIZE[i] * scale, g.plan);
+      if (g) for (let i = 0; i < PTS; i++) if (!((i === HA && grips[0]) || (i === HA + 1 && grips[1]))) this.collide(i, SIZE[i] * scale, g.plan);
+    }
+    if (hanging) {
+      // Arms are not rope: what the shoulder cannot reach, the hand lets slip.
+      this.bones(scale);
+      for (let s = 0; s < 2; s++) if (grips[s]) {
+        trim(SH + s, EL + s, UPPER * scale);
+        trim(EL + s, HA + s, LOWER * scale);
+      }
     }
 
     // Back to the world, and from places to speeds.
@@ -298,6 +353,7 @@ export class Ragdoll {
         x[j + 2] = wz;
       }
       this.slip = slip / WHOLE;
+      if (!pin) this.temper(g.piece.body, brisk + 0.8);
     } else {
       let slip = 0;
       for (let j = 0; j < PTS * 3; j++) {
@@ -308,6 +364,31 @@ export class Ragdoll {
       this.slip = Math.sqrt(slip / PTS);
     }
     this.touching = touch / WHOLE;
+  }
+
+  /**
+   * Digging a body out of the planks moves it, and moving it a little in a very short time looks like speed. Take back
+   * whatever that adds: he crosses the ship no faster than `most`, and no limb outruns the rest of him by much.
+   */
+  private temper(ship: { pointVel(p: Vector3, out: Vector3): Vector3 }, most: number): void {
+    const { v } = this;
+    this.velocity(V);
+    ship.pointVel(this.centre(U), W);
+    X.subVectors(V, W);
+    const s = X.length();
+    if (s > most) {
+      X.multiplyScalar(most / s - 1);
+      this.push(X.x, X.y, X.z);
+      V.add(X);
+    }
+    for (let i = 0; i < PTS * 3; i += 3) {
+      const x = v[i] - V.x, y = v[i + 1] - V.y, z = v[i + 2] - V.z, q = Math.sqrt(x * x + y * y + z * z);
+      if (q <= LIMB) continue;
+      const k = LIMB / q;
+      v[i] = V.x + x * k;
+      v[i + 1] = V.y + y * k;
+      v[i + 2] = V.z + z * k;
+    }
   }
 
   private forces(dt: number, surf: number): void {
@@ -539,6 +620,17 @@ export class Ragdoll {
     }
     return worst;
   }
+}
+
+/** Bring the far end of a bone back within its length, and leave the near end alone. */
+function trim(a: number, b: number, L: number): void {
+  a *= 3;
+  b *= 3;
+  const dx = P[b] - P[a], dy = P[b + 1] - P[a + 1], dz = P[b + 2] - P[a + 2], k = (L * 1.06) / (Math.hypot(dx, dy, dz) || 1);
+  if (k >= 1) return;
+  P[b] = P[a] + dx * k;
+  P[b + 1] = P[a + 1] + dy * k;
+  P[b + 2] = P[a + 2] + dz * k;
 }
 
 /**

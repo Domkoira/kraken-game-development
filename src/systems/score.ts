@@ -10,9 +10,10 @@ const MAX_MULT = 5;
 const LABEL: Record<KillMethod, string> = {
   strike: 'Smashed', rupture: 'Ruptured', crush: 'Crushed', drag: 'Dragged under', throw: 'Hurled', reflect: 'Return to sender', spit: 'Spat back',
   keg: 'Their own powder', breach: 'Breached', ram: 'Rammed', capsize: 'Capsized', mosasaur: 'Fed to the beast', friendly: 'Friendly fire',
+  missile: 'Bombarded', club: 'Bludgeoned', slam: 'Slammed',
 };
 /** Anything cleverer than hitting it until it sinks. */
-const STYLISH = new Set<KillMethod>(['drag', 'throw', 'reflect', 'spit', 'keg', 'breach', 'capsize', 'mosasaur', 'friendly']);
+const STYLISH = new Set<KillMethod>(['drag', 'throw', 'reflect', 'spit', 'keg', 'breach', 'capsize', 'mosasaur', 'friendly', 'missile', 'club', 'slam']);
 
 export interface RunStats {
   ships: number;
@@ -78,7 +79,9 @@ export class Score {
       this.stats.parries++;
       this.add(20, 'Parried', e.pos, 0);
     });
+    events.on('captainLost', (e) => this.active && this.add(60, 'Captain taken', e.pos, 1));
     events.on('gulp', (e) => this.active && this.add(15, 'Swallowed', e.pos, 0));
+    events.on('heartEaten', (e) => this.active && this.add(200, e.restored ? 'A heart regrown' : 'Heart devoured', e.pos, 1));
     events.on('playerHit', (e) => {
       if (this.active) this.stats.damage += e.amount;
     });

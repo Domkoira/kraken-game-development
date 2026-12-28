@@ -5,17 +5,20 @@
  */
 import { Vector3 } from 'three';
 import { CameraRig, NEUTRAL_PITCH } from './camera/cameraRig';
+import { Contact } from './combat/contact';
+import { Feast } from './combat/feast';
 import { Focus } from './combat/focus';
 import { Grab } from './combat/grab';
 import { Guard } from './combat/guard';
 import { Maw } from './combat/maw';
 import { Rupture } from './combat/rupture';
 import { Strike } from './combat/strike';
+import { Sweep } from './combat/sweep';
 import { Vitals } from './combat/vitals';
 import type { Ctx, Tuning } from './core/context';
 import { EventBus } from './core/events';
 import type { Input } from './core/input';
-import { angleDelta, clamp, damp, saturate } from './core/math';
+import { clamp, damp, saturate, vrng } from './core/math';
 import type { Settings } from './core/settings';
 import { Awareness } from './enemies/awareness';
 import { Crew } from './enemies/crew';
@@ -27,6 +30,7 @@ import { Powder } from './enemies/powder';
 import { Shots } from './enemies/shots';
 import { Effects } from './fx/effects';
 import { Trails } from './fx/trails';
+import { Instinct } from './player/instinct';
 import { Kraken } from './player/kraken';
 import type { Pipeline } from './render/pipeline';
 import { derive, type Levels, type Stats } from './systems/upgrades';
@@ -60,8 +64,15 @@ export class Sim implements Ctx {
   readonly rupture: Rupture;
   readonly maw: Maw;
   readonly focus: Focus;
+  private readonly contact: Contact;
+  /** The arm that stays out for as long as the button is down. */
+  readonly sweep: Sweep;
+  /** Hearts, and what is done with them. */
+  readonly feast: Feast;
+  /** What the animal does when nobody tells it to. */
+  readonly instinct: Instinct;
   stats: Stats = derive({});
-  readonly tuning: Tuning = { damage: 1, spread: 1, reload: 1, volleys: 2, hull: 1, hunt: 1, resist: 1, sight: 9, pots: true, powder: 1 };
+  readonly tuning: Tuning = { damage: 1, spread: 1, reload: 1, volleys: 2, hull: 1, hunt: 1, resist: 1, sight: 9, pots: true, grim: false, powder: 1 };
 
   /** False while a menu or cutscene owns the Kraken. */
   controlled = true;
@@ -103,6 +114,10 @@ export class Sim implements Ctx {
     this.rupture = new Rupture(this);
     this.maw = new Maw(this);
     this.focus = new Focus(this);
+    this.contact = new Contact(this);
+    this.sweep = new Sweep(this, this.contact);
+    this.feast = new Feast(this);
+    this.instinct = new Instinct(this);
     this.fx.shake = (a, p) => this.rig.shake(a, p);
     const b = this.kraken.body;
     this.subject = { pos: b.pos, vel: b.vel, depth: 16, sprinting: false };
@@ -142,6 +157,8 @@ export class Sim implements Ctx {
     this.focus.clear();
     this.grab.reset();
     this.strike.cancel();
+    this.sweep.reset();
+    this.feast.reset();
     this.rupture.reset();
     this.maw.reset();
     this.fleet.clear();
@@ -157,6 +174,7 @@ export class Sim implements Ctx {
   place(x: number, y: number, z: number, yaw: number): void {
     const b = this.kraken.body;
     b.spawn(x, y, z, yaw);
+    this.instinct.reset();
     this.kraken.snap();
     this.awareness.reset(b.pos);
     this.subject.depth = b.depth;
@@ -177,6 +195,28 @@ export class Sim implements Ctx {
         this.awareness.vanish();
         this.harpoons.struggle(0.2);
       }
+    });
+    // Each pull of the arms drives a column of water out behind it.
+    events.on('stroke', (e) => {
+      const n = 2 + Math.round(e.power * 9);
+      fx.bubbles(A.copy(e.pos).addScaledVector(e.dir, -5), n, 2.2, B.copy(e.dir).multiplyScalar(-14 - 16 * e.power));
+      if (this.kraken.body.depth < 5) fx.wakeSpray(A.setY(seaHeight(A.x, A.z)), this.kraken.body.vel, 0.4 + e.power);
+    });
+    events.on('bodyImpact', (e) => {
+      const k = clamp((e.speed - 5) / 24, 0.1, 1.2);
+      if (e.stone) fx.rubble(e.pos, e.dir, 0.6 + k * 1.6);
+      else {
+        fx.silt(e.pos, 1 + k * 4);
+        for (let i = 0; i < 3 + k * 6; i++) {
+          const a = vrng.range(0, Math.PI * 2), r = vrng.range(3, 8);
+          B.set(e.pos.x + Math.cos(a) * r, 0, e.pos.z + Math.sin(a) * r);
+          fx.silt(B.setY(this.world.terrain.height(B.x, B.z) + 0.4), 0.5 + k);
+        }
+        this.debris.rattle(e.pos, 9 + k * 8, 0.35 * k);
+      }
+      fx.bubbles(e.pos, Math.round(6 + k * 16), 3);
+      this.rig.shake(0.14 + k * 0.42);
+      this.rig.punch(e.dir, -(0.3 + k * 1.1));
     });
     events.on('shipKilled', () => {
       if (this.stats.frenzy) this.strike.frenzy = 8;
@@ -209,6 +249,7 @@ export class Sim implements Ctx {
     if (input && this.controlled) this.verbs(input);
     this.focus.update();
     this.maw.scan();
+    this.feast.scan();
     const sdt = dt * scale;
     const n = Math.max(1, Math.ceil(sdt / MAX_STEP));
     for (let i = 0; i < n; i++) {
@@ -236,8 +277,14 @@ export class Sim implements Ctx {
 
   /** One-shot actions, read once per frame. */
   private verbs(input: Input): void {
-    const { strike, grab, rupture, harpoons, vitals } = this;
+    const { strike, grab, rupture, harpoons, vitals, feast } = this;
     if (vitals.dead) return;
+    if (feast.active) {
+      // Both hands full, so to speak. Dodging out of it is handled with the rest of the movement.
+      this.sinceAct = 0;
+      if (rupture.charging) rupture.let();
+      return;
+    }
     if (input.pressed('strike')) {
       this.sinceAct = 0;
       if (!grab.throwHeld()) strike.press();
@@ -248,7 +295,7 @@ export class Sim implements Ctx {
     }
     if (input.pressed('interact')) {
       this.sinceAct = 0;
-      if (!grab.interact()) harpoons.struggle(0.15);
+      if (!feast.press() && !grab.interact()) harpoons.struggle(0.15);
     }
     if (input.pressed('focus')) this.focus.toggle();
     if (input.pressed('maw')) this.maw.press();
@@ -278,33 +325,42 @@ export class Sim implements Ctx {
       if (wish.lengthSq() > 1) wish.normalize();
       sprint = input.isHeld('sprint');
       dodge = input.pressed('dodge');
-      block = input.isHeld('block');
+      block = input.isHeld('block') && !this.feast.active;
+      if (dodge) this.feast.cancel();
     }
     if (!live && this.pilot && !vitals.dead) wish.copy(this.pilot.wish);
     if (dodge) harpoons.struggle(0.34);
     const loaded = grab.slow;
-    const slow = loaded * harpoons.slow * (guard.up ? 0.58 : 1) * (rupture.charging ? 0.42 : 1) * (maw.state === 'open' ? 0.62 : 1) * (vitals.dead ? 0.1 : 1);
+    const slow = loaded * (this.feast.active ? 0.45 : 1) * harpoons.slow * (guard.up ? 0.58 : 1) * (rupture.charging ? 0.42 : 1) * (maw.state === 'open' ? 0.62 : 1) * (vitals.dead ? 0.1 : 1);
     if (guard.up || rupture.charging || maw.state === 'open' || loaded < 0.75) sprint = false;
-    const acting = this.sinceAct < 1.1 || strike.active || grab.busy || guard.up || rupture.charging || maw.busy;
+    const acting = this.sinceAct < 1.1 || this.feast.active || strike.active || this.sweep.active || grab.busy || guard.up || rupture.charging || maw.busy;
     const face = !live && this.pilot ? this.pilot.yaw : acting || wish.lengthSq() > 0.05 ? rig.yaw : b.yaw;
     // Past 1 the underside, and the mouth in it, turns square to the crosshair.
-    this.stance = damp(this.stance, vitals.dead || rupture.charging || rupture.bursting ? 0 : maw.busy ? 1.6 : acting ? 1 : 0, maw.busy ? 22 : acting ? 7 : 2, dt);
+    this.stance = damp(this.stance, vitals.dead || rupture.charging || rupture.bursting ? 0 : maw.busy || this.feast.torn ? 1.6 : acting ? 1 : 0, maw.busy ? 22 : acting ? 7 : 2, dt);
     kraken.stepBody(dt, { wish, sprint, dodge, faceYaw: face, slow, turnRate: maw.busy ? 24 : acting ? 11 : 5.5, aim: rig.dir, stance: this.stance, lensUp: rig.lensUp, lensGap: this.pilot ? 99 : rig.lensGap }, stats);
     if (vitals.dead) b.vel.y -= 3.2 * dt;
     if (b.slam > 0) this.breach(b.slam);
+    this.stir();
     this.awareness.step(dt);
 
     maw.step(dt);
     guard.step(dt, block);
     grab.step(dt);
     strike.step(dt);
+    this.sweep.step(dt, live && input.isHeld('strike') && !this.feast.active);
+    this.feast.step(dt);
     rupture.step(dt);
     guard.pose();
     grab.pose();
     strike.pose();
+    this.sweep.pose();
+    this.feast.pose();
     rupture.pose();
-    kraken.stepArms(dt, this.floor);
+    this.contact.gather();
+    this.instinct.step(dt, !acting, guard.up || rupture.charging || rupture.bursting || maw.busy || this.feast.active, this.pilot ? rig.camera.position : null);
+    kraken.stepArms(dt, this.floor, this.contact.touch, this.instinct.pose);
     strike.collide(dt);
+    this.sweep.collide(dt);
 
     this.fleet.step(dt);
     this.crew.step(dt);
@@ -317,6 +373,14 @@ export class Sim implements Ctx {
   }
 
   private readonly floor = (x: number, z: number): number => this.world.terrain.height(x, z);
+
+  /** Everything big enough to move the water moves it. */
+  private stir(): void {
+    const { world, mosas } = this, b = this.kraken.body;
+    world.still();
+    world.stir(b.pos, b.vel, b.airborne ? 0 : 3.2);
+    for (const m of mosas.list) world.stir(m.pos, m.nodeVel(1, A), 1.3 * m.scale);
+  }
 
   /** Falling back into the sea from a breach: the oldest weapon there is. */
   private breach(power: number): void {
@@ -351,11 +415,13 @@ export class Sim implements Ctx {
     const b = kraken.body, w = world.weather.now;
     world.updateFx(dt, rig.camera);
     world.ambience.update(sdt, b.pos, b.speed, world.camUnder, w.rain, w.rays, pipe.renderer.getPixelRatio());
+    this.churn(sdt);
     this.fx.update(sdt);
     this.trails.update(sdt);
     kraken.camo = this.pilot ? 0 : saturate(1 - awareness.level * 1.4) * (b.speed < 12 && !this.strike.active ? 0.8 : 0.4);
+    kraken.cloak = this.pilot ? 0 : awareness.cloak;
     kraken.rage = this.strike.frenzy > 0 ? 1 : saturate(1 - this.strike.sinceHit / 2.5) * 0.7;
-    kraken.present(Math.max(sdt, 1e-4), clamp(angleDelta(b.yaw, rig.yaw) * -0.3, -0.25, 0.25), clamp(rig.pitch * 0.25, -0.2, 0.2));
+    kraken.present(Math.max(sdt, 1e-4), this.instinct, awareness.cover);
     this.fleet.present(sdt);
     this.crew.present();
     this.debris.present();
@@ -363,6 +429,29 @@ export class Sim implements Ctx {
     this.shots.present();
     this.harpoons.present();
     this.mosas.present(sdt);
+    this.feast.present(sdt);
+  }
+
+  /** What fast swimming does to the sea round the body: torn water off the arms, and the sea bed lifting as it skims by. */
+  private churn(dt: number): void {
+    const { kraken, fx, world } = this;
+    const b = kraken.body;
+    if (b.speed < 9 || b.airborne || dt <= 0) return;
+    const fast = saturate((b.speed - 9) / 24);
+    if (vrng.chance(dt * (4 + 26 * fast))) {
+      const t = kraken.arms[vrng.int(0, 7)];
+      t.node(vrng.int(9, 21), A);
+      fx.bubbles(A, 1 + Math.round(fast * 2), 0.5, B.copy(b.vel).multiplyScalar(0.18));
+    }
+    // Pressure ahead of the body reaches the bottom before it does.
+    A.copy(b.pos).addScaledVector(b.vel, 0.12);
+    const floor = world.terrain.height(A.x, A.z), gap = b.pos.y - floor;
+    if (gap < 13 && vrng.chance(dt * (10 + 34 * fast) * (1 - gap / 13) * 1.6)) {
+      A.x += vrng.range(-4, 4);
+      A.z += vrng.range(-4, 4);
+      A.y = world.terrain.height(A.x, A.z) + 0.3;
+      fx.silt(A, 0.25 + 0.75 * fast);
+    }
   }
 
   /** Screen-space mood driven by the body: pain, speed, cold, power. */

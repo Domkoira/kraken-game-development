@@ -3,7 +3,7 @@ import {
   BufferGeometry, CustomBlending, DoubleSide, Float32BufferAttribute, Mesh, OneFactor, OneMinusSrcAlphaFactor,
   ShaderMaterial, Vector4,
 } from 'three';
-import { TAU } from '../core/math';
+import { smoothstep, TAU } from '../core/math';
 import { MEDIUM_FUNCS, MEDIUM_PARS, U } from '../render/medium';
 import { FOAM_EXTENT, type FoamMap } from './foam';
 import { sea, WAVES_GLSL } from './waves';
@@ -41,6 +41,8 @@ export class Ocean {
   private readonly ripples: Vector4[] = Array.from({ length: RIPPLES }, () => new Vector4(0, 0, -99, 0));
   private next = 0;
   readonly bulge = new Vector4(0, 0, 0, 9);
+  /** Strength of the sun's glitter. */
+  readonly glint = { value: 1 };
 
   constructor(foam: FoamMap, density = 1) {
     this.mesh = new Mesh(buildGrid(density), this.material(foam));
@@ -57,6 +59,20 @@ export class Ocean {
   ripple(x: number, z: number, strength: number): void {
     this.ripples[this.next].set(x, z, sea.time, strength);
     this.next = (this.next + 1) % RIPPLES;
+  }
+
+  /** How far the swell at a point is raised by a passing body or a spreading ring: the twin of kDisturb(). */
+  disturbance(x: number, z: number): number {
+    const b = this.bulge;
+    let h = b.z * Math.exp(-((x - b.x) ** 2 + (z - b.y) ** 2) / (b.w * b.w));
+    for (const r of this.ripples) {
+      if (r.w <= 0) continue;
+      const age = sea.time - r.z, wide = 3.4 + r.w * 0.8 + age * 3.6;
+      const q = (Math.hypot(x - r.x, z - r.y) - age * 15) / wide;
+      if (age < 0 || Math.abs(q) > 3) continue;
+      h += r.w * Math.exp(-q * q - age * 0.95) * smoothstep(0, 0.3, age) * Math.cos(q * 4.6);
+    }
+    return h;
   }
 
   update(camX: number, camZ: number): void {
@@ -78,7 +94,7 @@ export class Ocean {
       blendDst: OneMinusSrcAlphaFactor,
       blendSrcAlpha: OneFactor,
       blendDstAlpha: OneMinusSrcAlphaFactor,
-      uniforms: { ...U, ...foam.uniforms, uRipples: { value: this.ripples }, uBulge: { value: this.bulge } },
+      uniforms: { ...U, ...foam.uniforms, uRipples: { value: this.ripples }, uBulge: { value: this.bulge }, uGlint: this.glint },
       vertexShader: /* glsl */ `
         uniform float uTime;
         ${WAVES_GLSL}
@@ -99,6 +115,7 @@ export class Ocean {
         ${MEDIUM_PARS}
         uniform sampler2D uRipple;
         uniform sampler2D uFoamMap;
+        uniform float uGlint;
         ${WAVES_GLSL}
         ${DISTURB_GLSL}
         ${MEDIUM_FUNCS}
@@ -145,7 +162,7 @@ export class Ocean {
           vec3 col; float a;
 
           if (!under) {
-            float nv = max(dot(N, V), 0.0);
+            float nv = clamp(dot(N, V), 0.0, 1.0);
             float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
             F = mix(F, min(F, 0.72), smoothstep(100.0, 900.0, dist)) * (1.0 - 0.5 * lid);
             vec3 R = reflect(-V, N);
@@ -153,7 +170,11 @@ export class Ocean {
             R = normalize(R);
             vec3 sky = kSky(R);
             vec3 H = normalize(V + uSunDir);
-            float glint = pow(max(dot(N, H), 0.0), 420.0) * 7.0 + pow(max(dot(N, H), 0.0), 60.0) * 0.12;
+            // Close by, every ripple throws its own small hot spark; far off they run together.
+            float nh = max(dot(N, H), 0.0);
+            float glint = pow(nh, mix(1700.0, 420.0, smoothstep(15.0, 170.0, dist))) * 7.0 + pow(nh, 240.0) * 0.5 + pow(nh, 60.0) * 0.1;
+            // Water mirrors a low sun well and a high one hardly at all: sparks, never a white sheet over whoever is below.
+            glint *= uGlint * mix(0.34, 1.0, smoothstep(0.03, 0.42, 0.02 + 0.98 * pow(1.0 - clamp(dot(V, H), 0.0, 1.0), 5.0)));
             // Sunlight bleeding through the thin tops of waves.
             float back = pow(max(dot(-V, normalize(vec3(uSunDir.x, 0.12, uSunDir.z))), 0.0), 3.0);
             float thin = smoothstep(-0.4, 2.6, vH + dh);
@@ -177,7 +198,7 @@ export class Ocean {
           } else {
             vec3 I = -V;
             vec3 Nd = -N;
-            float c1 = max(dot(V, Nd), 0.0);
+            float c1 = clamp(dot(V, Nd), 0.0, 1.0);
             float k = 1.0 - 1.33 * 1.33 * (1.0 - c1 * c1);
             float window = smoothstep(-0.06, 0.2, k);
             vec3 T = normalize(1.33 * I + (1.33 * c1 - sqrt(max(k, 0.0))) * Nd);

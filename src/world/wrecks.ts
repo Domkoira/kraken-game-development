@@ -84,7 +84,7 @@ export class Wrecks {
       const ts = g.part === 'whole' ? [0.1, 0.36, 0.62, 0.86] : g.part === 'stern' ? [0.1, 0.36] : [0.64, 0.86];
       for (const t of ts) {
         const c = new Vector3(0, (cls.height * 0.5 - cls.draft) * 0.8, parts.form.z(t)).applyMatrix4(m);
-        solids.push({ c, r: Math.max(parts.form.beam(t) * 0.95, cls.beam * 0.3) });
+        solids.push({ c, r: Math.max(parts.form.beam(t) * 0.95, cls.beam * 0.3), wood: true });
       }
       this.sites.push({ x: g.x, z: g.z, r: cls.length * 0.4 });
       if (g.rigged) {
@@ -101,6 +101,7 @@ export class Wrecks {
 function tag(src: BufferGeometry, kind: number, m?: Matrix4): BufferGeometry {
   const g = src.clone();
   if (m) g.applyMatrix4(m);
+  g.deleteAttribute('aSail');
   const p = g.getAttribute('position'), a = new Float32Array(p.count * 4);
   for (let i = 0; i < p.count; i++) a.set([p.getX(i), p.getY(i), p.getZ(i), kind], i * 4);
   g.setAttribute('aL', new BufferAttribute(a, 4));
@@ -152,8 +153,8 @@ function wreckMaterial(): MeshStandardMaterial {
           if (kNoise(q * vec3(0.9, 0.34, 0.5) + 9.0) * 0.7 + fine * 0.3 > 0.43) discard;
         }
         float lum = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-        vec3 old = mix(vec3(0.30, 0.27, 0.21), vec3(0.48, 0.46, 0.38), kNoise(vec3(q.z * 0.8, floor(band) * 3.7, q.x))) * (0.45 + lum * 1.5);
-        diffuseColor.rgb = mix(diffuseColor.rgb, old, vL.w > 1.5 ? 0.55 : 0.8) * mix(0.55, 1.0, smoothstep(0.5, 0.4, seam));
+        vec3 old = mix(vec3(0.30, 0.27, 0.21), vec3(0.48, 0.46, 0.38), kNoise(vec3(q.z * 0.8, floor(band) * 3.7, q.x))) * (0.82 + min(lum, 0.3) * 1.6);
+        diffuseColor.rgb = mix(diffuseColor.rgb, old, vL.w > 1.5 ? 0.55 : 0.8) * mix(0.55, 1.0, (1.0 - smoothstep(0.4, 0.5, seam)));
         vec3 fw = normalize(cross(dFdx(vKW.xyz), dFdy(vKW.xyz)));
         float drowned = smoothstep(-1.0, 3.0, vKW.w - vKW.y);
         float weed = smoothstep(0.42, 0.72, kNoise(q * 0.62 + 21.0) * 0.6 + fine * 0.4 + abs(fw.y) * 0.16) * drowned;

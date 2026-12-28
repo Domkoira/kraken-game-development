@@ -37,10 +37,10 @@ export class Ribbon {
         void main(){ float f = max(1.0 - vA / ${LIFE.toFixed(2)}, 0.0);
           // Soft at both ends: a swing starts from nothing, and an arm that rebounds leaves its ribbon behind.
           float q = (vA - uSpan.x) / max(uSpan.y - uSpan.x, 0.001);
-          f *= smoothstep(0.0, 0.16, q) * smoothstep(1.0, 0.7, q);
+          f *= smoothstep(0.0, 0.16, q) * (1.0 - smoothstep(0.7, 1.0, q));
           // Streaks run along the arc, each the path of one stretch of the arm.
           float n = texture2D(uPattern, vec2(vE * 0.8 + uSeed, vA * 0.3 + uSeed * 3.7)).b;
-          float a = f * f * smoothstep(0.0, 0.55, vE) * smoothstep(1.0, 0.8, vE) * (0.42 + 1.1 * smoothstep(0.4, 0.62, n));
+          float a = f * f * smoothstep(0.0, 0.55, vE) * (1.0 - smoothstep(0.8, 1.0, vE)) * (0.42 + 1.1 * smoothstep(0.4, 0.62, n));
           gl_FragColor = vec4(uCol * a * uGain, 1.0); }`,
     }));
     this.mesh.frustumCulled = false;

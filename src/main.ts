@@ -1,6 +1,6 @@
 import './styles/main.css';
 import { Input } from './core/input';
-import { rng } from './core/math';
+import { rng, vrng } from './core/math';
 import { loadSettings } from './core/settings';
 import { Game } from './game';
 import { Pipeline, PROFILES } from './render/pipeline';
@@ -61,7 +61,12 @@ async function start(): Promise<void> {
     Object.assign(window, {
       K: {
         game, sim, input, settings, pipe,
-        seed: (n: number) => rng.seed(n),
+        // `shift` runs the same scene with other luck.
+        shift: 0,
+        seed(n: number) {
+          rng.seed(n + this.shift * 1009);
+          vrng.seed(n + 500 + this.shift * 7919);
+        },
         frame: (dt: number, draw = true) => game.frame(dt, draw),
         run: (s: number, dt = 1 / 60) => {
           for (let t = 0; t < s; t += dt) game.frame(dt, false);

@@ -33,6 +33,9 @@ const S = {
   ink: spec({ sprite: Sprite.Ink, life: 5.4, size0: 2.4, size1: 10, alpha: 0.9, drag: 1.5, spin: 0.22, lit: 0, color: col(0x07050f) }),
   glow: spec({ sprite: Sprite.Soft, life: 0.7, size0: 0.35, size1: 0.1, alpha: 0.9, add: 1, lit: 0, drag: 0.4, fadeIn: 0.25, color: col(0x4ffbe0, 2.4) }),
   ember: spec({ sprite: Sprite.Soft, life: 1.7, size0: 0.13, size1: 0.05, alpha: 1, add: 1, lit: 0, gravity: -2.5, drag: 0.9, fadeIn: 0, color: col(0xff8a30, 4) }),
+  heart: spec({ sprite: Sprite.Soft, life: 0.11, size0: 1, size1: 1.15, alpha: 0.5, add: 1, lit: 0, fadeIn: 0.3, color: col(0xff4a22, 1.5) }),
+  silt: spec({ sprite: Sprite.Smoke, mode: Mode.Water, life: 3.6, size0: 0.9, size1: 5.6, alpha: 0.5, gravity: 0.3, drag: 1.7, spin: 0.22, fadeIn: 0.08, color: col(0xead9b0, 2.1) }),
+  grit: spec({ sprite: Sprite.Smoke, life: 1.1, size0: 0.3, size1: 0.2, alpha: 0.95, gravity: 13, drag: 0.4, spin: 5, fadeIn: 0, color: col(0x6c7472) }),
   foamBob: spec({ sprite: Sprite.Foam, mode: Mode.Float, life: 2.2, size0: 1.2, size1: 3, alpha: 0.5, spin: 0.2, color: col(0xffffff) }),
 };
 
@@ -65,7 +68,7 @@ class ShockShell {
         uniforms: { ...U, uCol: { value: new Color() }, uA: { value: 0 } },
         vertexShader: `varying vec3 vN; varying vec3 vP; void main(){ vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
         fragmentShader: `${MEDIUM_PARS} varying vec3 vN; varying vec3 vP; uniform vec3 uCol; uniform float uA;
-          void main(){ float g = 1.0 - abs(dot(normalize(cameraPosition - vP), normalize(vN)));
+          void main(){ float g = 1.0 - min(abs(dot(normalize(cameraPosition - vP), normalize(vN))), 1.0);
             vec3 q = normalize(vN);
             float w = texture2D(uPattern, q.xy * 0.7 + q.z * 0.31 + uTime * 0.07).g;
             float n = texture2D(uPattern, q.zy * 0.45 - q.x * 0.23 - uTime * 0.05).b;
@@ -197,6 +200,63 @@ export class Effects {
     if (under) this.bubbles(pos, 9, 2);
   }
 
+  /** Trapped air bursting out through a flooding hull. */
+  geyser(pos: Vector3, power: number): void {
+    const { a } = Effects;
+    for (let i = 0; i < 3 + power * 3; i++) {
+      a.copy(pos);
+      a.x += vrng.range(-0.8, 0.8) * power;
+      a.z += vrng.range(-0.8, 0.8) * power;
+      this.particles.emit(i % 3 ? S.spray : S.mist, a, vrng.range(-2, 2), vrng.range(4, 9) * Math.sqrt(power), vrng.range(-2, 2), (0.45 + power * 0.3) * vrng.range(0.7, 1.3));
+    }
+    this.foamPatch(pos, 1.6 + power * 1.6);
+  }
+
+  /** A wall of water thrown outward by something enormous coming down. */
+  surge(pos: Vector3, radius: number, speed: number): void {
+    const { a } = Effects;
+    const n = Math.round(12 + radius * 1.6), k = Math.min(2.4, speed / 14);
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2 + vrng.range(-0.15, 0.15);
+      a.set(pos.x + Math.cos(t) * radius * 0.7, 0, pos.z + Math.sin(t) * radius * 0.7);
+      a.y = seaHeight(a.x, a.z);
+      const v = vrng.range(5, 10) * k;
+      this.particles.emit(i % 4 ? S.spray : S.mist, a, Math.cos(t) * v, vrng.range(6, 13) * k, Math.sin(t) * v, vrng.range(0.9, 1.8) * k);
+      if (i % 3 === 0) this.foamPatch(a, 3 + radius * 0.3);
+    }
+  }
+
+  /** The sea floor, disturbed. */
+  silt(pos: Vector3, power: number): void {
+    const { a, b } = Effects;
+    for (let i = 0; i < 3 + power * 6; i++) {
+      vrng.dir(b).multiplyScalar(2.2 + power * 2.2);
+      a.copy(pos).addScaledVector(b, 0.22);
+      this.particles.emit(S.silt, a, b.x, Math.abs(b.y) * 0.7 + 0.4, b.z, (0.5 + power * 0.4) * vrng.range(0.7, 1.3));
+    }
+  }
+
+  /** Stone breaking up. */
+  rubble(pos: Vector3, dir: Vector3, size: number): void {
+    const { a, b } = Effects;
+    for (let i = 0; i < 10 + size * 10; i++) {
+      vrng.dir(b).multiplyScalar(7).addScaledVector(dir, 5 * vrng.next());
+      a.copy(pos).addScaledVector(b, 0.08 * size);
+      this.particles.emit(S.grit, a, b.x, b.y + 2, b.z, vrng.range(0.6, 1.9));
+    }
+    if (pos.y < seaHeight(pos.x, pos.z)) this.silt(pos, size);
+    else for (let i = 0; i < 6; i++) this.particles.emit(S.dust, pos, vrng.range(-4, 4), vrng.range(0, 4), vrng.range(-4, 4), 1 + size * 0.3);
+  }
+
+  /** Water running off something that has just been pulled out of the sea. */
+  drip(pos: Vector3, vel: Vector3, n: number, spread: number): void {
+    const { a, b } = Effects;
+    for (let i = 0; i < n; i++) {
+      a.copy(vrng.dir(b)).multiplyScalar(spread).add(pos);
+      this.particles.emit(S.drop, a, vel.x * 0.35 + b.x, vel.y * 0.35 - 1.5, vel.z * 0.35 + b.z, vrng.range(0.7, 1.5));
+    }
+  }
+
   sparks(pos: Vector3, dir: Vector3, n: number, speed: number, parry = false): void {
     const { b } = Effects;
     for (let i = 0; i < n; i++) {
@@ -251,6 +311,12 @@ export class Effects {
       vrng.dir(b).multiplyScalar(speed * vrng.next());
       this.particles.emit(S.ember, pos, b.x, Math.abs(b.y) + 2, b.z, vrng.range(0.7, 1.8));
     }
+  }
+
+  /** Light of a living heart, for one frame: call it again next frame. */
+  heartGlow(pos: Vector3, size: number, k: number): void {
+    this.particles.emit(S.heart, pos, 0, 0, 0, size);
+    this.particles.tintLast(1.5 * k, 0.3 * k, 0.12 * k);
   }
 
   muzzle(pos: Vector3, dir: Vector3, big: boolean): void {

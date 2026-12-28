@@ -19,10 +19,19 @@ export interface BodyFrame {
   /** Swim stroke phase in radians. */
   stroke: number;
   seaY: number;
+  /** Unit vectors back along the path swum, xyz for each segment of an arm. */
+  trail: Float32Array;
+  /** 0..1: thrown wide to stop. */
+  brake: number;
+  /** 0..1: roused by prey, nursing wounds, lying in wait. */
+  hunt: number;
+  wary: number;
+  stalk: number;
 }
 
-const ROOT_Y = -1.9;
-const ROOT_R = 1.75;
+/** The arms leave the body in a ring: how high, and how far from its middle. */
+export const ROOT_Y = -1.9;
+export const ROOT_R = 1.75;
 const N = NODES;
 
 const A = new Vector3();
@@ -50,22 +59,27 @@ export function poseFree(t: Tentacle, f: BodyFrame): void {
   S.crossVectors(A, O);
   const w = smoothstep(4, 20, f.speed);
   const raise = f.surfaced * (1 - w) * (t.index % 2 === 0 ? 1 : 0);
-  const inv = 1 / Math.max(f.speed, 0.01);
-  const tx = -f.vel.x * inv, ty = -f.vel.y * inv, tz = -f.vel.z * inv;
-  const ph = f.time * 1.12 + t.index * 2.399;
-  const open = 0.5 + 0.5 * Math.sin(f.stroke + (t.index & 1) * 0.35);
+  const { trail, brake, hunt, wary, stalk } = f;
+  const ph = t.sway + t.index * 2.399;
+  // Prey about: the arms that can reach forward do. In pain: all of them are kept close.
+  const lead = hunt * (1 - w) * Math.max(0, t.front + 0.25) * 0.8, close = wary * (1 - 0.5 * w);
+  const loose = 1 - 0.62 * stalk, twitch = stalk * (1 - w) * 0.14 * Math.sin(f.time * 8.3 + t.index * 2.1) * Math.max(0, Math.sin(f.time * 0.9 + t.index));
+  const roll = t.flex * 5.4, wind = t.twist * w;
+  const open = 0.5 + 0.5 * Math.sin(f.stroke + (t.index & 1) * 0.3);
   const seg = t.length / (N - 1);
   let x = R.x, y = R.y, z = R.z;
   t.setGoal(0, x, y, z);
   for (let i = 1; i < N; i++) {
     const s = (i - 0.5) / (N - 1);
-    const u1 = Math.sin(ph - s * 4.7) * (0.14 + 0.52 * s);
-    const u2 = Math.cos(ph * 0.77 - s * 3.9 + 1.3) * (0.08 + 0.4 * s);
+    const u1 = Math.sin(ph - s * 4.7) * (0.14 + 0.52 * s) * loose + twitch * smoothstep(0.7, 1, s);
+    const u2 = Math.cos(ph * 0.77 - s * 3.9 + 1.3) * (0.08 + 0.4 * s) * loose;
     // Idle: flow out and down, tips curling back up.
-    const io = 1.0 - 0.5 * s + u2, id = -(0.62 - 1.35 * s * s);
-    let dx = O.x * io + A.x * id + S.x * u1;
-    let dy = O.y * io + A.y * id + S.y * u1;
-    let dz = O.z * io + A.z * id + S.z * u1;
+    const io = (1.0 - 0.5 * s) * (1 - 0.3 * stalk) + u2 - close * (0.25 + 0.75 * smoothstep(0.35, 0.9, s));
+    const id = -(0.62 - 1.35 * s * s) * (1 - 0.55 * lead) - close * 0.55 * (1 - s) - stalk * 0.25;
+    const on = lead * (0.25 + 1.15 * s * (1 - 0.7 * s));
+    let dx = O.x * io + A.x * id + S.x * u1 + f.fwd.x * on;
+    let dy = O.y * io + A.y * id + S.y * u1 + lead * 0.35 * smoothstep(0.45, 1, s);
+    let dz = O.z * io + A.z * id + S.z * u1 + f.fwd.z * on;
     if (raise > 0.01) {
       const up = smoothstep(0.02, 0.26, s) * 1.25 - smoothstep(0.68, 1, s) * 1.75;
       const ou = 0.95 * (1 - smoothstep(0, 0.34, s)) + smoothstep(0.58, 0.9, s) * 1.0;
@@ -75,12 +89,23 @@ export function poseFree(t: Tentacle, f: BodyFrame): void {
       dz = lerp(dz, O.z * ou + S.z * sw, raise);
     }
     if (w > 0.01) {
-      const spread = (0.34 + 0.62 * open) * Math.pow(1 - s, 1.25);
-      const wob = Math.sin(f.stroke * 1.0 - s * 5.4 + t.index * 0.8) * (0.05 + 0.24 * s);
+      // The ring of arms opens and claps shut with every stroke, and is flung wide to brake.
+      const spread = ((0.26 + 0.8 * open) * Math.pow(1 - s, 1.25) + brake * 1.5 * Math.pow(1 - s, 0.6)) * (1 - 0.3 * close);
+      const wob = Math.sin(f.stroke * 1.0 - s * 5.4 + t.index * 0.8) * (0.05 + 0.24 * s) + wind * (0.62 - 0.5 * s);
       const wob2 = Math.cos(f.stroke * 0.8 - s * 4.6 + t.index * 1.7) * 0.2 * s;
-      dx = lerp(dx, tx * 1.2 + O.x * (spread + wob2) + S.x * wob, w);
-      dy = lerp(dy, ty * 1.2 + O.y * (spread + wob2) + S.y * wob, w);
-      dz = lerp(dz, tz * 1.2 + O.z * (spread + wob2) + S.z * wob, w);
+      const j = (i - 1) * 3, back = 1.2 - 0.75 * brake;
+      dx = lerp(dx, trail[j] * back + O.x * (spread + wob2) + S.x * wob, w);
+      dy = lerp(dy, trail[j + 1] * back + O.y * (spread + wob2) + S.y * wob, w);
+      dz = lerp(dz, trail[j + 2] * back + O.z * (spread + wob2) + S.z * wob, w);
+    }
+    if (roll > 0.02) {
+      // Roll it up toward the suckers, tip first.
+      const a = roll * s * s, c = Math.cos(a), q = Math.sin(a);
+      const cx = S.y * dz - S.z * dy, cy = S.z * dx - S.x * dz, cz = S.x * dy - S.y * dx;
+      const along = (S.x * dx + S.y * dy + S.z * dz) * (1 - c);
+      dx = dx * c + cx * q + S.x * along;
+      dy = dy * c + cy * q + S.y * along;
+      dz = dz * c + cz * q + S.z * along;
     }
     const n = seg / (Math.hypot(dx, dy, dz) || 1);
     x += dx * n; y += dy * n; z += dz * n;
@@ -88,9 +113,38 @@ export function poseFree(t: Tentacle, f: BodyFrame): void {
     if (raise < 0.5 && f.surfaced > 0.2 && y > f.seaY - 0.6) y = lerp(y, f.seaY - 0.6, f.surfaced * (1 - w));
     t.setGoal(i, x, y, z);
   }
-  t.stiffness(lerp(95, 230, w), lerp(20, 34, w));
+  const quick = 1 + 0.7 * hunt * (1 - w);
+  t.stiffness(lerp(95, 230, w) * quick, lerp(20, 34, w) * quick);
   t.damping = 0.78;
   t.carry = 0.9;
+}
+
+/**
+ * Settled on the sea bed: every arm runs down to the ground, out along it and round into a slow curl, like the
+ * roots of something. `k` is how far it has given in to that, on top of whatever pose is there already.
+ */
+export function poseRest(t: Tentacle, f: BodyFrame, k: number, floor: (x: number, z: number) => number): void {
+  rootOf(t, f, R);
+  const seg = t.length / (N - 1);
+  // Outward on the level, whichever way the body leans.
+  outwardOf(t, f, O);
+  const flat = Math.hypot(O.x, O.z) || 1, ox = O.x / flat, oz = O.z / flat;
+  const side = t.index & 1 ? 1 : -1, bias = Math.sin(t.index * 2.7) * 0.22;
+  let x = R.x, y = R.y, z = R.z;
+  for (let i = 1; i < N; i++) {
+    const s = (i - 0.5) / (N - 1);
+    const creep = Math.sin(f.time * 0.31 + t.index * 2.1 - s * 3.6) * 0.16 * s;
+    const a = bias + creep + side * (3.9 * s * s * s * s + (4.6 * t.flex + 1.6 * f.wary) * s * s);
+    const c = Math.cos(a), q = Math.sin(a);
+    const dx = ox * c + oz * q, dz = oz * c - ox * q;
+    const dy = clamp((floor(x + dx * seg, z + dz * seg) + t.radius[i] * 0.9 + 0.25 - y) / seg, -1.9, 1.1);
+    const n = seg / Math.hypot(dx, dy, dz);
+    x += dx * n; y += dy * n; z += dz * n;
+    const j = i * 3;
+    t.setGoal(i, lerp(t.g[j], x, k), lerp(t.g[j + 1], y, k), lerp(t.g[j + 2], z, k));
+  }
+  t.stiffness(lerp(95, 70, k), lerp(20, 15, k));
+  t.damping = lerp(0.78, 1, k);
 }
 
 export interface SwingShape {
@@ -222,6 +276,84 @@ export function poseGape(t: Tentacle, f: BodyFrame, k: number): void {
     t.setGoal(i, lerp(t.g[j], x, k), lerp(t.g[j + 1], y, k), lerp(t.g[j + 2], z, k));
   }
   if (k > 0.25) t.stiffness(560, 230);
+}
+
+const P = Array.from({ length: 4 }, () => new Vector3());
+
+const COIL = Array.from({ length: 7 }, () => new Vector3());
+
+const was = new Float32Array(N * 3);
+
+/** Go and feel something: the curve through `pts`, blended by `k` over whatever the arm was going to do. */
+export function poseFeel(t: Tentacle, f: BodyFrame, pts: Vector3[], k: number): void {
+  was.set(t.g);
+  rootOf(t, f, pts[0]);
+  poseCurve(t, pts, lerp(95, 170, k), lerp(26, 90, k));
+  for (let i = 0; i < t.g.length; i++) t.g[i] = lerp(was[i], t.g[i], k);
+  t.carry = 0.95;
+}
+
+/** Shy from something. `from` points at it: the arm comes up in between, and rolls over the head. */
+export function poseFlinch(t: Tentacle, f: BodyFrame, from: Vector3, k: number): void {
+  was.set(t.g);
+  rootOf(t, f, P[0]);
+  outwardOf(t, f, O);
+  P[1].copy(P[0]).addScaledVector(O, 3.2).addScaledVector(from, 2.6);
+  P[2].copy(f.pos).addScaledVector(from, 7.4).addScaledVector(O, 2.4).addScaledVector(f.axis, 1.6);
+  P[3].copy(f.pos).addScaledVector(from, 5.2).addScaledVector(O, -0.6).addScaledVector(f.axis, 5.6);
+  poseCurve(t, P, 520, 300);
+  for (let i = 0; i < t.g.length; i++) t.g[i] = lerp(was[i], t.g[i], k);
+}
+
+/** A turn and a half round something long, `r` thick, that runs along `ax` through `at`. The tip ends at `tip`. */
+export function poseCoil(t: Tentacle, f: BodyFrame, at: Vector3, ax: Vector3, r: number, hand: 1 | -1, tip: Vector3, stiff = 760): void {
+  rootOf(t, f, COIL[0]);
+  outwardOf(t, f, O);
+  // Start the turn on the side the arm comes from.
+  T1.subVectors(COIL[0], at);
+  T1.addScaledVector(ax, -T1.dot(ax));
+  if (T1.lengthSq() < 0.05) T1.crossVectors(ax, A.set(0, 1, 0));
+  T1.normalize();
+  T2.crossVectors(ax, T1).multiplyScalar(hand);
+  COIL[1].copy(COIL[0]).addScaledVector(O, 4.6);
+  COIL[2].copy(at).addScaledVector(T1, r + 1.7).addScaledVector(T2, r * 0.8);
+  for (let j = 0; j < 4; j++) {
+    const th = 1.25 + j * 1.35;
+    COIL[3 + j].copy(at).addScaledVector(T1, Math.cos(th) * r).addScaledVector(T2, Math.sin(th) * r).addScaledVector(ax, j * 0.55);
+  }
+  poseCurve(t, COIL, stiff, stiff);
+  tip.copy(COIL[6]);
+}
+
+/** Follow-through: the arm unrolls after whatever it has just let go of, tip last. */
+export function poseThrow(t: Tentacle, f: BodyFrame): void {
+  rootOf(t, f, P[0]);
+  outwardOf(t, f, O);
+  const u = easeOutCubic(t.time / 0.16), d = t.flung;
+  P[1].copy(P[0]).addScaledVector(O, 4.5).addScaledVector(d, 4);
+  P[2].copy(P[0]).addScaledVector(O, 2).addScaledVector(d, 10 + 10 * u);
+  P[3].copy(P[0]).addScaledVector(d, 14 + 13 * u);
+  poseCurve(t, P, 900, 520);
+  t.damping = 0.74;
+}
+
+/** Coming home: the ordinary pose, but taken up briskly, and more loosely as it arrives. */
+export function poseRetract(t: Tentacle, f: BodyFrame): void {
+  poseFree(t, f);
+  const u = smoothstep(0, 0.42, t.time);
+  t.stiffness(lerp(320, 95, u), lerp(150, 24, u));
+}
+
+/** An arm that goes where it is pointed. `bow` is how far its middle lags behind the way it is moving. */
+export function poseSweep(t: Tentacle, f: BodyFrame, target: Vector3, bow: Vector3): void {
+  rootOf(t, f, P[0]);
+  outwardOf(t, f, O);
+  T1.subVectors(target, P[0]).normalize();
+  P[1].copy(P[0]).addScaledVector(O, 4.2).addScaledVector(T1, 3.4);
+  P[2].lerpVectors(P[0], target, 0.6).add(bow).addScaledVector(O, 1.2);
+  P[3].copy(target);
+  poseCurve(t, P, 820, 330);
+  t.damping = 0.74;
 }
 
 /** Rupture release: every arm cracks outward, then slams down through the surface. */

@@ -254,7 +254,7 @@ export class Powder {
     if (s.solid) {
       const { x, z } = k;
       s.hit({ pos, dir: UP, amount: (95 + 0.05 * s.maxHp) / (1 - s.cls.armor), impulse: 0, method: 'keg', heavy: true, radial: 9.5 });
-      p.body.addImpulseAt(A.copy(DOWN).multiplyScalar(s.cls.mass * 4.5 * Math.min(1, Math.sqrt(60 / s.cls.mass))), pos);
+      p.body.addImpulseAt(A.copy(DOWN).multiplyScalar(p.body.mass * 4.5 * Math.min(1, Math.sqrt(60 / p.body.mass))), pos);
       for (const m of s.masts) if (m.state === 'up' && Math.abs(m.parts.z - z) < 6) s.hitMast(m, 58, A.set(-Math.sign(x), 0, rng.range(-0.4, 0.4)).applyQuaternion(s.body.quat).normalize().clone(), pos);
     } else crew.blast(s, pos, null, 9.5, 1.3);
     // Neighbours, beasts, flotsam, and a Kraken with its face in it.

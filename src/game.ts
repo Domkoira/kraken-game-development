@@ -12,7 +12,7 @@ import type { Pipeline } from './render/pipeline';
 import { Governor } from './render/governor';
 import { Sim } from './sim';
 import { Director, FINAL_WAVE, waveDef } from './systems/director';
-import { Hints } from './systems/hints';
+import { HEART, Hints } from './systems/hints';
 import { Score, type RunStats } from './systems/score';
 import { canGrow, type Levels, offer, upgradeById, type UpgradeDef, type UpgradeId } from './systems/upgrades';
 import { TitleScene } from './title';
@@ -52,6 +52,8 @@ export class Game {
   /** Asked to pause while a heart was stopping. Honoured on waking. */
   private owedPause = false;
   private readonly orbit = { eye: new Vector3(), look: new Vector3(), fov: 50 };
+  /** When the water closed over the flagship, in seconds since she was beaten. */
+  private under = 0;
   private readonly fallen = new Vector3();
 
   constructor(readonly pipe: Pipeline, readonly sim: Sim, readonly input: Input, readonly settings: Settings, ui: HTMLElement) {
@@ -86,7 +88,7 @@ export class Game {
     events.on('waveClear', (e) => {
       if (this.state !== 'playing') return;
       this.set('cleared');
-      this.hud.banner(e.flawless ? 'Untouched' : 'The sea is quiet', `Wave ${e.wave} is over`, 'clear', 3);
+      this.hud.banner(e.flawless ? 'Untouched' : 'The sea is quiet', this.beating() ? `Wave ${e.wave} is over, but one heart still beats` : `Wave ${e.wave} is over`, 'clear', 3);
     });
     events.on('playerDeath', () => {
       if (this.state !== 'playing' && this.state !== 'cleared') return;
@@ -168,9 +170,7 @@ export class Game {
     fx.ink(at, new Vector3(0, 1, 0));
     sim.debris.scatter(4, 10, 40);
     sim.frame(1 / 60, null, this.settings, false);
-    const gl = pipe.renderer;
-    if (gl.extensions.has('KHR_parallel_shader_compile')) await gl.compileAsync(sim.world.scene, rig.camera).catch(() => {});
-    else gl.compile(sim.world.scene, rig.camera);
+    await pipe.compile(sim.world.scene, rig.camera);
     sim.frame(1 / 60, null, this.settings, true);
     // And once more from above the surface.
     const shot = rig.shot;
@@ -226,6 +226,7 @@ export class Game {
     sim.reset(this.levels);
     if (c) sim.vitals.reset(clamp(c.hearts, 1, sim.stats.hearts), Math.max(c.health, sim.stats.maxHp * 0.5), c.energy);
     sim.debris.scatter(16, 30, 150);
+    sim.debris.furnish();
     this.score.reset(score, stats);
     this.hints.reset();
     this.hud.reset();
@@ -366,6 +367,23 @@ export class Game {
     else this.launch(wave + 1);
   }
 
+  /**
+   * The wave is won, and the sea is worth a look. The last hull goes all the way down before anything covers her, and a
+   * heart that still beats within reach waits a while to be eaten.
+   */
+  private lull(): boolean {
+    const { feast, fleet, kraken, vitals, stats } = this.sim, { t } = this;
+    if (feast.active) return true;
+    if (t < 9.5 && fleet.ships.some((s) => !s.alive && !s.sunk && s.pos.distanceTo(kraken.body.pos) < 160)) return true;
+    return t < (vitals.hearts < stats.hearts ? 16 : 9) && this.beating();
+  }
+
+  /** A carcass near enough to swim to, with its heart still in it. */
+  private beating(): boolean {
+    const { kraken, mosas } = this.sim;
+    return mosas.list.some((m) => m.heart && !m.gone && m.pos.distanceTo(kraken.body.pos) < 140);
+  }
+
   // ---------------------------------------------------------------- endings
 
   private fall(): void {
@@ -420,7 +438,8 @@ export class Game {
     const how: Record<KillMethod, string> = {
       strike: 'beaten to splinters', rupture: 'torn open by the Rupture', crush: 'crushed in your arms', drag: 'dragged under', throw: 'broken by a thrown ship',
       reflect: 'sunk by their own cannonballs', spit: 'sunk by the iron you swallowed', keg: 'blown up by their own powder', breach: 'flattened from above', ram: 'rammed', capsize: 'rolled over',
-      mosasaur: 'fed to the beast', friendly: 'sunk by their friends',
+      mosasaur: 'fed to the beast', friendly: 'sunk by their friends', missile: 'sunk by whatever you had to hand', club: 'beaten to death with their own fleet',
+      slam: 'dashed to pieces',
     };
     return `Your signature: ${s.count} ships ${how[s.method]}.`;
   }
@@ -428,6 +447,7 @@ export class Game {
   private win(at: Vector3): void {
     const { sim } = this;
     this.set('won');
+    this.under = 0;
     this.fallen.copy(at);
     this.director.stop();
     this.fadeTo = 0;
@@ -522,7 +542,7 @@ export class Game {
         if (this.state === 'playing' && this.director.state === 'clear') this.set('cleared');
         break;
       case 'cleared':
-        if (this.t > 3.1) this.openDraft();
+        if (this.t > 3.1 && !this.lull()) this.openDraft();
         break;
       case 'dying':
         if (this.t > 1.7) {
@@ -543,7 +563,7 @@ export class Game {
     if (this.running || this.state === 'draft') {
       this.hud.update(dt);
       if (draw) this.overlay.draw(dt);
-      this.hud.hint(this.state === 'playing' && !this.hud.busy ? this.hints.step(dt) : '');
+      this.hud.hint(this.hud.busy ? '' : this.state === 'playing' ? this.hints.step(dt) : this.state === 'cleared' && this.beating() ? HEART : '');
     }
     this.audio.frame(dt, this.state, this.director);
     if (draw) this.governor.frame(dtReal);
@@ -554,7 +574,9 @@ export class Game {
     const { sim, orbit } = this;
     if (this.state === 'won') {
       if (this.t < 1.1) return;
-      if (this.t > 8.5) {
+      // All the way down, and a moment of empty water, before anyone counts points.
+      if (sim.fleet.ships.some((s) => s.cls.boss && !s.sunk)) this.under = this.t;
+      if (this.t > Math.min(16, Math.max(7.5, this.under + 1.6))) {
         this.showVictory();
         return;
       }

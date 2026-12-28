@@ -5,6 +5,8 @@
  *   npm test                    every suite
  *   npm test -- grab harpoon    only these
  *
+ * What the arms can do to the world, and what the world does back, is in scenes.cjs.
+ *
  * Needs Playwright with Chromium (npm i --no-save playwright && npx playwright install chromium).
  * It serves the game itself for as long as it runs; KRAKEN_URL points it at another address instead,
  * such as a production preview. The page is opened with ?manual, which stops the game clock so the
@@ -13,6 +15,7 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
+const scenes = require('./scenes.cjs');
 
 let address = process.env.KRAKEN_URL;
 const JOBS = Number(process.env.JOBS || 3);
@@ -65,16 +68,24 @@ class Player {
     await this.up(code);
   }
 
-  async click(button = 'left') {
+  async press(button = 'left') {
     await this.p.mouse.down({ button });
     await this.run(1 / 60);
+  }
+
+  async let(button = 'left') {
     await this.p.mouse.up({ button });
     await this.run(1 / 60);
   }
 
-  /** Relative mouse motion, as pointer lock reports it. */
-  async drag(dx, dy) {
-    const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 180));
+  async click(button = 'left') {
+    await this.press(button);
+    await this.let(button);
+  }
+
+  /** Relative mouse motion, as pointer lock reports it, spread over so many seconds. */
+  async drag(dx, dy, over = 0) {
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 180), Math.round(over * 60));
     for (let i = 0; i < n; i++) {
       // Keep the virtual cursor inside the window: hop back without the game listening.
       if (this.mx + dx / n < 10 || this.mx + dx / n > 790 || this.my + dy / n < 10 || this.my + dy / n > 440) {
@@ -110,6 +121,8 @@ class Player {
 
   /** Start a run from the title and clear the sea, so a suite can stage its own scene. */
   async begin() {
+    // SEED=n replays every scene with different luck, to see what only ever passed by chance.
+    await this.eval((n) => (K.shift = n), Number(process.env.SEED || 0));
     await this.p.click('.title .menu button.lead');
     await this.run(1.2);
     await this.stage();
@@ -355,7 +368,7 @@ const suites = {
       await g.stage(12);
       await g.eval((s) => { K.dummy('warship', 0, 24); if (s) K.sim.awareness.reveal(20); }, seen);
       await g.run(0.5);
-      await g.aim(() => ({ x: K.ship.pos.x, y: K.ship.pos.y - 2, z: K.ship.pos.z }));
+      await g.aim(() => ({ x: K.ship.pos.x, y: K.ship.pos.y - 3.2, z: K.ship.pos.z }));
       const h = await g.eval(() => K.ship.hp);
       await g.click();
       await g.run(0.6);
@@ -389,7 +402,8 @@ const suites = {
     const y1 = await g.eval(() => K.ship.pos.y);
     g.check('Looking up lifts it out of the sea', y1 > y0 + 4, `${f1(y0)} to ${f1(y1)} m`);
     await g.click('left');
-    await g.run(0.25);
+    // Forty tonnes are swung back before they are let go.
+    await g.run(0.55);
     const v = await g.eval(() => ({ held: K.sim.grab.busy, v: K.ship.vel.length(), thrown: K.ship.thrown }));
     g.check('Left click hurls it', !v.held && v.v > 14, `${f1(v.v)} m/s`);
 
@@ -472,8 +486,9 @@ const suites = {
       const V = K.sim.kraken.body.pos.constructor, d = new V();
       K.dummy('brig', 0, 25);
       K.men = K.sim.crew.all.filter((p) => p.ship === K.ship);
-      // Worst seen so far: stretch of a bone, depth below the planks, and who did what.
+      // Worst seen so far: stretch of a bone, depth below the planks for longer than an eye would miss, and who did what.
       K.watch = { strain: 0, below: 0, nan: 0, flew: new Set(), fell: new Set(), rose: new Set() };
+      const deep = new Map();
       K.look = (s) => {
         for (let t = 0; t < s; t += 1 / 30) {
           K.run(1 / 30);
@@ -485,12 +500,21 @@ const suites = {
             const x = p.doll.x;
             K.watch.strain = Math.max(K.watch.strain, p.doll.strain());
             for (let i = 0; i < 39; i++) if (!Number.isFinite(x[i])) K.watch.nan++;
-            if (p.state !== 'down') continue;
+            if (p.state !== 'down') { deep.delete(p); continue; }
+            let low = 0;
             for (let i = 0; i < 39; i += 3) {
               K.ship.pieceAt(p.local.z).local(d.set(x[i], x[i + 1], x[i + 2]), d);
+              // A foot against the bulkhead under a raised deck is not a foot below that deck.
+              const floor = Math.min(K.ship.plan.floor(d.z - 0.35), K.ship.plan.floor(d.z + 0.35));
               K.ship.plan.at(d.z);
-              if (Math.abs(d.x) < K.ship.plan.wall) K.watch.below = Math.max(K.watch.below, K.ship.plan.f - d.y);
+              if (Math.abs(d.x) < K.ship.plan.wall && Math.abs(d.z) < K.ship.cls.length * 0.48) low = Math.max(low, floor - d.y);
             }
+            // The least of the last six frames.
+            const six = deep.get(p) ?? [];
+            six.push(low);
+            if (six.length > 6) six.shift();
+            deep.set(p, six);
+            if (six.length === 6) K.watch.below = Math.max(K.watch.below, Math.min(...six));
           }
         }
       };
@@ -540,10 +564,10 @@ const suites = {
     await g.stage(5);
     await g.eval(() => {
       const V = K.sim.kraken.body.pos.constructor;
-      K.dummy('sloop', 0, 24);
+      K.dummy('sloop', 0, 32);
       K.men = K.sim.crew.all.filter((q) => q.ship === K.ship);
       K.man = K.men[0];
-      K.sim.crew.eject(K.man, new V(0, 5, -9));
+      K.sim.crew.eject(K.man, new V(0, 6, -14));
       K.look(2.2);
     });
     await g.aim(() => ({ x: K.man.pos.x, y: K.man.pos.y + 1, z: K.man.pos.z }));
@@ -558,6 +582,26 @@ const suites = {
       return { state: K.man.state, near };
     });
     g.check('A seized man dangles from the arm', hang?.state === 'held' && hang.near < 1.6, hang ? `${f1(hang.near)} m from the tip` : 'no body');
+
+    // Every ship has a master, at her wheel. Take him, and nobody is in charge for a while.
+    await g.stage(5);
+    const led = await g.eval(() => {
+      const { sim } = K;
+      K.dummy('brig', 0, 24);
+      K.run(2);
+      const s = K.ship, m = s.master, l = m.local.distanceTo(s.parts.helm);
+      K.count = {};
+      return { aft: l, tall: m.scale, only: sim.crew.all.filter((p) => p.ship === s && p.captain).length };
+    });
+    await g.eval(() => { K.man = K.ship.master; });
+    for (let i = 0; i < 5 && (await g.eval(() => K.ship.master === K.man)); i++) {
+      await g.aim(() => ({ x: K.man.pos.x, y: K.man.pos.y + 1.5, z: K.man.pos.z }));
+      await g.click();
+      await g.run(1.7);
+    }
+    const lost = await g.eval(() => ({ gone: K.man.ship !== K.ship, master: !!K.ship.master, astray: K.ship.astray, quiet: K.ship.startled, panic: K.sim.crew.all.filter((p) => p.ship === K.ship && p.panic > 0.3).length, said: K.count.captainLost ?? 0, blows: K.count.strikeHit ?? 0, state: K.man.state }));
+    g.check('A captain stands at the wheel', led.only === 1 && led.aft < 1.6 && led.tall > 1.35, `${f1(led.aft)} m from it`);
+    g.check('Knock him off it and the ship is leaderless', lost.gone && !lost.master && lost.astray > 8 && lost.said === 1, `${f1(lost.astray)} s adrift, ${lost.panic} men in a panic; he: ${lost.state} after ${lost.blows} hits, taken ${lost.said} times`);
     const w = await g.eval(() => ({ strain: K.watch.strain, below: K.watch.below, nan: K.watch.nan }));
     g.check('Bodies keep their shape and never fall through the planks', w.strain < 0.6 && w.below < 0.3 && !w.nan, `stretch ${Math.round(w.strain * 100)}%, ${f1(w.below)} m below`);
   },
@@ -596,8 +640,9 @@ const suites = {
         const V = K.sim.kraken.body.pos.constructor;
         const s = K.dummy(i, 0, d);
         K.seed(7);
-        // One by the near rail first, where an arm can get at it.
-        for (let t = 0; t < 40 && !s.kegs.some((q) => K.sim.powder.at(q, new V()).z < s.pos.z - 1); t++) {
+        // One by the near rail first, where an arm can get at it, with a gun beside it.
+        const fits = (q) => K.sim.powder.at(q, new V()).z < s.pos.z - 1 && s.guns.some((o) => Math.hypot(o.mount.x - q.x, o.mount.z - q.z) < 3.4);
+        for (let t = 0; t < 80 && !s.kegs.some(fits); t++) {
           s.kegs.length = 0;
           K.sim.powder.stow(s, k);
         }
@@ -627,7 +672,8 @@ const suites = {
     g.check('One keg sets off the next', (await g.count('kegBlast')) >= 2, `${await g.count('kegBlast')} of ${n}`);
 
     await laden('brig', 1);
-    await g.eval(() => K.sim.fleet.spawn('whaler', 46, 12, 0.4));
+    // Held fire: a shot into the keg you are holding would set it off as well.
+    await g.eval(() => K.sim.fleet.captains.delete(K.sim.fleet.spawn('whaler', -46, 8, -0.4)));
     await g.aim(() => K.where(), 14);
     g.check('The brackets offer to seize it', await g.eval(() => K.sim.grab.candidate?.kind === 'powder'), await g.eval(() => K.sim.grab.candidate?.kind));
     await g.click('right');
@@ -650,10 +696,13 @@ const suites = {
     await laden('brig', 1, 30, 50);
     await g.eval(() => {
       const V = K.sim.kraken.body.pos.constructor, at = K.where();
-      const s = K.sim.shots.ball(new V(at.x, at.y + 3, at.z - 26), new V(0, -4, 60), 7, K.ship);
+      const s = K.sim.shots.ball(new V(at.x, at.y + 9, at.z - 24), new V(0, -4, 60), 7, K.ship);
       K.sim.shots.reflect(s ?? K.sim.shots.live.at(-1), 1);
       const b = s ?? K.sim.shots.live.at(-1);
+      const far = at.distanceTo(b.pos);
       b.vel.copy(at).sub(b.pos).normalize().multiplyScalar(88);
+      // It drops a little on the way.
+      b.vel.y += (13 * far) / 176;
     });
     await g.run(1.5);
     g.check('So does a cannonball sent back', (await g.count('kegBlast')) === 1);
@@ -742,7 +791,7 @@ const suites = {
     const n = (await maw()).n;
     await g.tap('KeyG');
     await g.run(2);
-    g.check('Its own volley sinks a cutter', n === 3 && !(await g.eval(() => K.ship.alive)) && (await g.eval(() => K.last.shipKilled?.method)) === 'spit', `${n} swallowed, ${await g.eval(() => K.last.shipKilled?.method || 'afloat')}`);
+    g.check('Its own volley sinks a cutter', n === 3 && !(await g.eval(() => K.ship.alive)) && (await g.eval(() => K.last.shipKilled?.method)) === 'spit', `${n} swallowed, ${await g.count('spitHit')} hit, ${await g.eval(() => K.last.shipKilled?.method || `afloat with ${Math.round((100 * K.ship.hp) / K.ship.maxHp)}%`)}`);
 
     await face('warship', 70);
     await g.eval(() => {
@@ -872,6 +921,8 @@ const suites = {
       await g.run(0.2);
       await g.aim(() => ({ x: 0, y: K.sim.rig.camera.position.y, z: 60 }), 3);
       if (before) await before();
+      // A fresh life starts with a moment's grace, which is not what is being measured.
+      await g.eval(() => (K.sim.vitals.invuln = 0));
       const hp = await g.eval(() => K.sim.vitals.hp);
       await g.eval((k) => {
         const V = K.sim.kraken.body.pos.constructor, c = K.sim.kraken.center(new V());
@@ -1044,6 +1095,42 @@ const suites = {
     g.check('Pulls away and comes again', await g.eval(() => K.path.size >= 4), await g.eval(() => [...K.path].join(', ')));
     g.check('Its bite hurts', await g.eval(() => K.last.playerHit?.source === 'bite' || K.count.playerHit > 0));
 
+    // From all four sides, in three parts of the sea. Once it has begun a charge, she is what ends it, not the map.
+    const rush = await g.eval(() => {
+      const { sim } = K, out = { n: 0, bites: 0, far: 0 };
+      for (const [x, z] of [[0, 0], [130, 0], [0, -130]]) for (let q = 0; q < 4; q++) {
+        sim.mosas.clear();
+        sim.place(x, -22, z, 0);
+        K.run(0.1);
+        sim.vitals.invuln = 0;
+        sim.vitals.hp = sim.vitals.max;
+        const m = sim.mosas.spawn(false, 0), dx = Math.sin((q * Math.PI) / 2), dz = Math.cos((q * Math.PI) / 2);
+        for (let i = 0; i < 16; i++) {
+          const r = 46 + i * 1.24 * m.scale;
+          m.p.set([x + dx * r, -20, z + dz * r], i * 3);
+          m.v.set([-dx * 40, 0, -dz * 40], i * 3);
+        }
+        m.o.set(m.p);
+        m.pos.set(x + dx * 46, -20, z + dz * 46);
+        m.dir.set(-dx, 0, -dz);
+        m.speed = 40;
+        m.bitten = false;
+        m.go('charge');
+        let near = 1e9;
+        const bites = K.count.mosaBite ?? 0;
+        for (let t = 0; t < 2 && m.state === 'charge'; t += 1 / 60) {
+          K.run(1 / 60);
+          near = Math.min(near, m.pos.distanceTo(sim.kraken.body.pos));
+        }
+        out.n++;
+        out.far = Math.max(out.far, near);
+        if ((K.count.mosaBite ?? 0) > bites) out.bites++;
+      }
+      sim.mosas.clear();
+      return out;
+    });
+    g.check('Carries every charge through, wherever she is', rush.bites >= rush.n - 1, `${rush.bites} of ${rush.n} bite home, none ends further than ${f1(rush.far)} m away`);
+
     await g.stage(20);
     await g.eval(() => {
       K.beast = K.sim.mosas.spawn(false, 0);
@@ -1066,6 +1153,8 @@ const suites = {
     await g.run(0.5);
     g.check('And crushed', await g.eval((h) => K.beast.hp < h || !K.beast.alive, hp), `${f1(hp)} to ${f1(await g.eval(() => K.beast.hp))}`);
   },
+
+  ...scenes,
 
   /** Health, energy, recovery and target lock. */
   async body(g) {
@@ -1202,16 +1291,27 @@ const suites = {
     await g.run(3);
     const seen = await g.eval(() => ({ n: K.sim.fleet.alive, w: K.game.director.wave }));
     g.check('Wave 1 sends ships', seen.n >= 2 && seen.w === 1, `${seen.n} ships`);
+    await g.eval(() => {
+      const { x, z } = K.sim.fleet.ships[0].pos;
+      K.sim.place(x + 45, -14, z, 0);
+      K.run(0.1);
+    });
     await clear();
     g.check('Clearing it ends the wave', (await g.state()) === 'cleared');
-    await g.run(3.6);
+    const lull = await g.eval(() => {
+      const near = () => K.sim.fleet.ships.some((s) => !s.sunk && s.pos.distanceTo(K.sim.kraken.body.pos) < 150);
+      let t = 0;
+      for (; K.game.state === 'cleared' && t < 14; t += 0.1) K.run(0.1);
+      return { t, left: near() };
+    });
     g.check('An evolution is offered', (await g.state()) === 'draft' && (await g.eval(() => document.querySelectorAll('.cards button').length)) === 3);
+    g.check('But not before the last wreck has gone down', lull.t > 2.5 && lull.t < 11 && !lull.left, `${f1(lull.t)} s later`);
     await p.click('.cards button:nth-child(2)');
     await g.run(2);
     const w2 = await g.eval(() => ({ s: K.game.state, w: K.game.director.wave, l: Object.values(K.game.levels) }));
     g.check('A click takes it and wave 2 begins', w2.s === 'playing' && w2.w === 2 && w2.l.length === 1 && w2.l[0] === 1);
     await clear();
-    await g.run(3.6);
+    await g.eval(() => { for (let t = 0; K.game.state === 'cleared' && t < 14; t += 0.1) K.run(0.1); });
     await p.keyboard.press('Digit3');
     await g.run(2);
     g.check('So does a number key', (await g.state()) === 'playing' && (await g.eval(() => K.game.director.wave)) === 3);
@@ -1273,8 +1373,17 @@ const suites = {
     g.check('The flagship arrives with its own bar', boss.alive && boss.bar, boss.name);
     await g.eval(() => { K.sim.fleet.boss.kill('strike'); K.run(1); });
     g.check('Sinking it wins the hunt', (await g.state()) === 'won');
-    await g.run(9);
+    const sank = await g.eval(() => {
+      const boss = K.sim.fleet.ships.find((s) => s.cls.boss);
+      let t = 0, down = -1;
+      for (; K.game.state === 'won' && t < 20; t += 0.1) {
+        K.run(0.1);
+        if (down < 0 && boss.sunk) down = t;
+      }
+      return { t, down };
+    });
     g.check('Victory is shown', (await g.state()) === 'victory' && (await g.eval(() => K.game.menus.current)) === 'victory');
+    g.check('Once the water has closed over the flagship', sank.down > 0 && sank.t > sank.down && sank.t < 16, `under after ${f1(sank.down)} s, shown after ${f1(sank.t)} s`);
     await p.click('.screen.on >> text="Hunt without end"');
     await g.run(2);
     g.check('Endless begins with an evolution', (await g.state()) === 'draft');
@@ -1354,7 +1463,7 @@ const suites = {
     });
     const quiet = await g.state();
     const hit = await g.eval(slain);
-    await g.run(6);
+    await g.run(11);
     g.check('Burning powder cannot kill you once the wave is won', quiet === 'cleared' && !hit && (await g.state()) === 'draft', `${quiet}, ${hit ? 'killed' : 'unhurt'}, then ${await g.state()}`);
 
     await g.eval(() => {
@@ -1398,7 +1507,68 @@ const suites = {
     g.check('A bot clears three waves', r.wave >= 4 && r.state !== 'over', `${Math.round(r.t)} s of play, score ${r.score}`);
     g.check('Nothing blew up', r.sane, `slowest step ${r.worst.toFixed(1)} ms`);
   },
+
+  /**
+   * All ten waves on a graphics card that takes the shading language at its word (see strict.js): no sum that the
+   * language leaves without an answer may ever reach the picture, and nothing may be darker than black.
+   */
+  async card(g) {
+    const n = await g.eval(() => window.strict);
+    g.check('Every shader runs under the strict rules', n.shaders > 100 && n.missed === 0, `${n.shaders} of them`);
+    /** Draw a frame and count the values in it that no light could give: far too bright, below nothing, or no number at all. */
+    const glare = () => g.eval(() => {
+      K.frame(1 / 120, true);
+      const { renderer, main } = K.pipe, size = main.width * main.height * 4;
+      if (K.px?.length !== size) K.px = new Uint16Array(size);
+      renderer.readRenderTargetPixels(main, 0, 0, main.width, main.height, K.px);
+      let bad = 0;
+      // Half floats: above 1024, infinite or not a number; or with a minus sign and more than a rounding error.
+      for (let i = 0; i < size; i++) if (i % 4 < 3 && ((K.px[i] & 0x7fff) > 0x6400 || K.px[i] > 0x9000)) bad++;
+      return bad;
+    });
+    g.check('The title screen is sound', (await glare()) === 0);
+
+    const moves = [['KeyW'], ['KeyF'], ['KeyG', 'KeyW'], ['Space', 'ShiftLeft', 'KeyW'], ['ControlLeft']];
+    const hurt = [];
+    let frames = 0;
+    for (let wave = 1; wave <= 10; wave++) {
+      await g.eval((w) => {
+        K.seed(w);
+        K.game.jump(w, {});
+        K.sim.vitals.immortal = true;
+        K.run(2.5);
+      }, wave);
+      for (const [i, keys] of moves.entries()) {
+        const button = i % 2 ? 'right' : 'left';
+        await g.eval(() => (K.sim.vitals.energy = 100));
+        for (const k of keys) await g.down(k);
+        await g.press(button);
+        await g.run(0.45);
+        const bad = await glare();
+        frames++;
+        if (bad) hurt.push(`wave ${wave}, ${keys[0]}: ${bad}`);
+        await g.let(button);
+        for (const k of keys) await g.up(k);
+        await g.run(0.2);
+      }
+    }
+    g.check('So is every wave, with the Kraken at work in it', hurt.length === 0, hurt.length ? hurt.join('; ') : `${frames} frames`);
+
+    // And the net has no holes: one such sum put back into the sky is caught.
+    await g.eval(() => {
+      const { sim } = K, V = sim.kraken.body.pos.constructor, m = sim.world.sky.mesh.material;
+      m.fragmentShader = m.fragmentShader.replace('pow(s, 2.0)', 'pow(s - 2.0, 2.0)');
+      m.needsUpdate = true;
+      sim.rig.shot = { eye: new V(0, 12, 0), look: new V(0, 40, 90), fov: 60 };
+      K.run(0.1);
+    });
+    const caught = await glare();
+    g.check('One bad sum in the sky would have been caught', caught > 1000, `${caught} values`);
+  },
 };
+
+/** Suites that need the page prepared before the game loads. */
+const before = { card: path.join(__dirname, 'strict.js') };
 
 async function ready(p) {
   await p.waitForFunction(() => window.K && (!document.getElementById('boot') || document.getElementById('boot').classList.contains('off')), null, { timeout: 90000 });
@@ -1420,6 +1590,7 @@ async function play(name) {
       }
     });
     page.on('pageerror', (e) => errors.push((e.stack || e.message).slice(0, 600)));
+    if (before[name]) await page.addInitScript({ path: before[name] });
     await page.goto(`${address}?manual`, { waitUntil: 'load' });
     await ready(page);
     const player = new Player(page, log);

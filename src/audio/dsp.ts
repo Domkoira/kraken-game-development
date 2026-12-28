@@ -8,16 +8,27 @@ const TAU = Math.PI * 2;
 export type Buf = Float32Array;
 export const seconds = (s: number): Buf => new Float32Array(Math.ceil(s * SR));
 
-/** Zero-delay state variable filter; safe to sweep every sample. */
+/** Zero-delay state variable filter; safe to sweep. Its coefficients follow the sweep four thousand times a second. */
 export class Svf {
   private a = 0;
   private b = 0;
+  private n = 0;
+  private k = 0;
+  private a1 = 0;
+  private a2 = 0;
+  private g = 0;
   lp = 0;
   bp = 0;
   hp = 0;
   run(x: number, f: number, q: number): this {
-    const g = Math.tan(Math.PI * Math.min(Math.max(f, 8) / SR, 0.46)), k = 1 / q;
-    const a1 = 1 / (1 + g * (g + k)), a2 = g * a1;
+    if (--this.n < 0) {
+      this.n = 7;
+      this.g = Math.tan(Math.PI * Math.min(Math.max(f, 8) / SR, 0.46));
+      this.k = 1 / q;
+      this.a1 = 1 / (1 + this.g * (this.g + this.k));
+      this.a2 = this.g * this.a1;
+    }
+    const { g, k, a1, a2 } = this;
     const v3 = x - this.b;
     const v1 = a1 * this.a + a2 * v3;
     const v2 = this.b + a2 * this.a + g * a2 * v3;
@@ -191,7 +202,7 @@ export function voice(out: Buf, at: number, dur: number, v: VoiceSpec, r: RNG, g
  * small speakers discount it; whatever then exceeds full scale is folded over by a soft clipper,
  * whose overtones are what make a 50 Hz boom audible on a laptop.
  */
-export function normalize(b: Buf, target = 0.24): Buf {
+export function normalize(b: Buf, target = 0.24, drive = 4.2): Buf {
   const rumble = new Svf(), ear = new Svf(), n = Math.min(b.length, Math.floor(0.22 * SR));
   const w = new Float32Array(b.length);
   let sum = 0, best = 1e-9, peak = 1e-6;
@@ -203,7 +214,7 @@ export function normalize(b: Buf, target = 0.24): Buf {
     if (sum > best) best = sum;
     peak = Math.max(peak, Math.abs(b[i]));
   }
-  const k = Math.min(target / Math.sqrt(best / n), 4.2 / peak);
+  const k = Math.min(target / Math.sqrt(best / n), drive / peak);
   const tail = Math.min(b.length >> 2, Math.floor(0.03 * SR));
   for (let i = 0; i < b.length; i++) {
     const x = b[i] * k, m = Math.abs(x);

@@ -13,16 +13,17 @@ export const CONTROLS: [string, string][] = [
   ['[Space] [C]', 'Rise, dive'],
   ['[Shift]', 'Surge'],
   ['[X]', 'Dodge'],
-  ['[LMB]', 'Strike, throw'],
-  ['[RMB]', 'Seize, let go'],
+  ['[LMB]', 'Strike, throw. Hold: steer the arm'],
+  ['[RMB]', 'Seize, catch a shot, let go'],
   ['[Q]', 'Block'],
   ['[F]', 'Abyssal Rupture'],
   ['[G]', 'Swallow a shot, spit it back'],
-  ['[E]', 'Crush, devour, break free'],
+  ['[E]', 'Crush, rip, devour, break free'],
   ['[R]', 'Lock gaze'],
 ];
 
 const SUCKERS = 10;
+const VEILED = { sand: 'One with the sand', rock: 'One with the rock', dark: 'One with the dark', wreck: 'One with the wreck' };
 const num = new Intl.NumberFormat('en-US');
 
 export class Hud {
@@ -107,6 +108,11 @@ export class Hud {
       if (e.count > 1) restart(this.mult, 'bump');
     });
     events.on('gulp', () => restart(this.maw, 'gulp'));
+    events.on('heartEaten', (e) => {
+      const h = this.hearts.children[sim.vitals.hearts - 1];
+      if (h) restart(h as HTMLElement, e.restored ? 'mend' : 'glut');
+      restart(this.limb, 'fed');
+    });
     events.on('mawBusy', () => restart(this.maw, 'busy'));
     events.on('volleyWarn', (e) => {
       if (sim.maw.tempted(e.pos.distanceTo(sim.kraken.body.pos))) restart(this.maw, 'now');
@@ -201,7 +207,8 @@ export class Hud {
     const seen = awareness.level;
     this.eye.classList.toggle('seen', seen > 0.55);
     this.eye.classList.toggle('ambush', awareness.canAmbush && !vitals.dead);
-    setText(this.mood, vitals.dead ? '' : seen > 0.55 ? 'Seen' : awareness.canAmbush ? 'Unseen: ambush ready' : 'Hidden');
+    this.eye.classList.toggle('veiled', awareness.guise > 0.5 && seen <= 0.55 && !vitals.dead);
+    setText(this.mood, vitals.dead ? '' : seen > 0.55 ? 'Seen' : awareness.cloak > 0.6 ? VEILED[awareness.cover.kind] : awareness.guise > 0.4 && awareness.canAmbush ? 'Strike now' : awareness.canAmbush ? 'Ambush ready' : 'Hidden');
     const d = Math.round(kraken.body.depth);
     setText(this.depth, d > 1 ? `${d} m deep` : d < -1 ? `${-d} m up` : 'surface');
 

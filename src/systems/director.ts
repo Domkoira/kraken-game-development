@@ -113,7 +113,7 @@ export const waveDef = (n: number): WaveDef => (n <= FINAL_WAVE ? WAVES[n - 1] :
 
 const NERVE: Record<Nerve, { damage: number; hull: number; reload: number }> = {
   timid: { damage: 0.58, hull: 0.85, reload: 1.2 },
-  bold: { damage: 1, hull: 1, reload: 1 },
+  bold: { damage: 0.9, hull: 1, reload: 1 },
   ruthless: { damage: 1.4, hull: 1.15, reload: 0.88 },
 };
 
@@ -185,7 +185,10 @@ export class Director {
     this.tune(wave);
     ctx.vitals.taken = 0;
     ctx.world.weather.set(def.mood, seconds);
-    if (ctx.debris.items.length < 14) ctx.debris.scatter(9, 30, 120);
+    let afloat = 0;
+    for (const d of ctx.debris.items) if (!d.sinks) afloat++;
+    if (afloat < 18) ctx.debris.scatter(9, 30, 120);
+    ctx.debris.furnish();
     ctx.events.emit('waveStart', { wave, title: def.title, subtitle: def.subtitle });
   }
 
@@ -209,6 +212,7 @@ export class Director {
     tuning.damage *= n.damage;
     tuning.hull *= n.hull;
     tuning.reload *= n.reload;
+    tuning.grim = this.nerve === 'ruthless';
   }
 
   step(dt: number): void {

@@ -3,7 +3,7 @@
  * One GLSL implementation is shared by every material in the game. Built-in three.js materials are
  * routed through it with `inMedium()`, which also offers hooks for each material's own surface code.
  */
-import { Color, Vector3, Vector4, type IUniform, type Material, type Texture } from 'three';
+import { Color, ShaderChunk, Vector3, Vector4, type IUniform, type Material, type Texture } from 'three';
 import { WAVES_GLSL } from '../world/waves';
 
 export const U = {
@@ -29,6 +29,9 @@ export const U = {
   uLightning: { value: 0 },
   /** What the lens is meant to see: the Kraken and the water just above it. */
   uSight: { value: new Vector3() },
+  /** Where the Kraken's body is, and how it is moving: xyz m/s, w speed. */
+  uBody: { value: new Vector3(0, -999, 0) },
+  uWash: { value: new Vector4() },
   /** 1 in play, 0 in composed shots, where ships are the subject and must stay whole. */
   uVeil: { value: 1 },
   uPattern: { value: null as Texture | null },
@@ -52,8 +55,19 @@ uniform float uUnder;
 uniform float uCamSurf;
 uniform float uLightning;
 uniform vec3 uSight;
+uniform vec3 uBody;
+uniform vec4 uWash;
 uniform float uVeil;
 uniform sampler2D uPattern;
+`;
+
+/** How far the water at p has been shouldered out of the way by something enormous going past, metres. */
+export const WASH_GLSL = /* glsl */ `
+vec3 kWash(vec3 p) {
+  vec3 d = p - uBody + uWash.xyz * 0.12;
+  float r2 = dot(d, d);
+  return (d / sqrt(r2 + 6.0) * 4.2 + uWash.xyz * 0.09) * exp(-r2 / 110.0) * smoothstep(3.0, 26.0, uWash.w);
+}
 `;
 
 export const MEDIUM_FUNCS = /* glsl */ `
@@ -118,16 +132,35 @@ vec3 kMedium(vec3 col, vec3 p, float surf) {
   }
   return col;
 }
+`;
 
-/** Dancing light under the surface: the darker of two drifting webs reads as real caustics. */
-float kCaustic(vec3 p, float depth) {
-  vec2 uv = (p.xz + uSunDirW.xz / max(uSunDirW.y, 0.35) * depth) * 0.034;
-  float a = texture2D(uPattern, uv + uTime * vec2(0.011, 0.007)).r;
-  float b = texture2D(uPattern, uv * 1.27 + vec2(0.37, 0.61) - uTime * vec2(0.008, 0.012)).r;
-  float c = min(a, b);
-  return c * c * 5.0 * exp(-depth * 0.032) * smoothstep(0.0, 2.5, depth) * uCausticGain;
+/** Fragment shaders only: it reads chosen mip levels. */
+const CAUSTIC_GLSL = /* glsl */ `
+/**
+ * Dancing light under the surface, on a face turned n. Waves focus sunlight into a net a few metres down;
+ * below that the net spreads and dissolves, so it is read from ever softer copies of the pattern and is
+ * gone long before the sea bed. Drawn crisp at any depth it is not light but scribble.
+ */
+float kCaustic(vec3 p, vec3 n, float depth) {
+  vec2 uv = (p.xz + uSunDirW.xz / max(uSunDirW.y, 0.35) * depth) * 0.03;
+  float soft = 2.1 + depth * 0.045;
+  vec2 warp = texture2D(uPattern, uv * 0.43 + uTime * vec2(0.009, -0.006), 3.0).ba + texture2D(uPattern, uv * 0.9 - uTime * vec2(0.007, 0.012), 3.0).ab;
+  float net = texture2D(uPattern, uv + (warp - 1.0) * 0.09, soft).r;
+  float fine = texture2D(uPattern, uv * 1.7 - (warp - 1.0) * 0.07 + 0.37, soft + 0.6).r;
+  float patches = texture2D(uPattern, uv * 0.21 + uTime * vec2(-0.004, 0.005), 2.0).b;
+  float c = (net * net * 3.4 + fine * 0.6) * (0.3 + 1.4 * patches);
+  // Light only lands on what faces it: on a steep side the net would be drawn out into streaks.
+  float faces = smoothstep(0.12, 0.85, dot(n, uSunDirW));
+  return c * faces * exp(-depth * 0.055) * smoothstep(0.0, 2.5, depth) * (1.0 - smoothstep(34.0, 52.0, depth)) * uCausticGain;
 }
 `;
+
+/**
+ * Vertex colours are read at a point the triangle really covers. Read at the middle of the pixel, as is usual, a face seen
+ * edge-on and thinner than a pixel would be asked for its colour far outside itself, and answer blacker than black or with a white spark.
+ */
+const COLOR_VERTEX = ShaderChunk.color_pars_vertex.replace('varying', 'centroid varying');
+const COLOR_FRAGMENT = ShaderChunk.color_pars_fragment.replace('varying', 'centroid varying');
 
 const WORLD_VERTEX = /* glsl */ `
   vec4 kwp = vec4(transformed, 1.0);
@@ -163,6 +196,12 @@ export interface MediumOptions {
   yields?: number;
 }
 
+/** Under water light arrives from everywhere, so the deeper a shadow falls the fainter it is. */
+const DEEP_LIGHTS = ShaderChunk.lights_fragment_begin.replace(
+  'directionalLightShadow.shadowIntensity',
+  'directionalLightShadow.shadowIntensity * exp(-max(vKW.w - vKW.y, 0.0) * 0.022)',
+);
+
 const yielding = (share: number): string => /* glsl */ `
   {
     vec3 sl = uSight - cameraPosition, sc = vKW.xyz - cameraPosition;
@@ -184,9 +223,11 @@ export function inMedium<T extends Material>(mat: T, o: MediumOptions): T {
     v = after(v, 'beginnormal_vertex', o.vNormal);
     v = after(v, 'begin_vertex', o.vPos);
     v = after(v, 'project_vertex', WORLD_VERTEX + (o.vEnd ?? ''));
-    s.vertexShader = v;
+    s.vertexShader = v.replace('#include <color_pars_vertex>', COLOR_VERTEX);
     let f = s.fragmentShader;
-    f = after(f, 'common', `varying vec4 vKW;\n${MEDIUM_PARS}\n${MEDIUM_FUNCS}\n${o.fPars ?? ''}`);
+    f = after(f, 'common', `varying vec4 vKW;\n${MEDIUM_PARS}\n${MEDIUM_FUNCS}\n${CAUSTIC_GLSL}\n${o.fPars ?? ''}`);
+    f = f.replace('#include <lights_fragment_begin>', DEEP_LIGHTS);
+    f = f.replace('#include <color_pars_fragment>', COLOR_FRAGMENT);
     f = after(f, 'color_fragment', o.fColor);
     f = after(f, 'roughnessmap_fragment', o.fRough);
     f = after(f, 'normal_fragment_maps', o.fNormal);
@@ -200,7 +241,7 @@ export function inMedium<T extends Material>(mat: T, o: MediumOptions): T {
       vec3 kn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
       vec3 lit = gl_FragColor.rgb - totalEmissiveRadiance;
       lit *= mix(vec3(1.0), exp(-kd * vec3(0.046, 0.016, 0.010)), 0.92);
-      lit += diffuseColor.rgb * uSunColor * kCaustic(vKW.xyz, kd) * clamp(kn.y * 0.7 + 0.3, 0.0, 1.0);
+      lit += diffuseColor.rgb * uSunColor * kCaustic(vKW.xyz, kn, kd);
       // Water scatters light into every shadow: nothing below is ever pure black.
       lit += diffuseColor.rgb * uWaterShallow * (0.5 + 0.3 * kn.y) * max(exp(-kd * 0.016), 0.55);
       gl_FragColor.rgb = lit + totalEmissiveRadiance;

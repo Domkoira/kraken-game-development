@@ -25,16 +25,18 @@ export interface MenuHooks {
 const num = new Intl.NumberFormat('en-US');
 
 const LORE: [string, string][] = [
-  ['Hide, then strike', 'Dive deep enough and the lookouts lose you; the eye by your hearts closes when they do. A blow from hiding lands far harder, and the keel is the softest part of any ship.'],
-  ['Seize and drown', 'Hold a ship and look down to drag it under, or up to lift it. Crews hack at your arms, so finish before your grip slips.'],
-  ['Hurl what you hold', 'Barrels, broken masts, powder kegs, pirates, whole cutters. Anything you lift can be thrown at something else.'],
-  ['Light their powder', 'Some ships carry red kegs on deck. A strike, a returned shot or a Rupture sets them off, and one sets off the next. Or pluck a keg from the deck and throw it.'],
-  ['Block with intent', 'Raised arms swallow most of a volley. Raise them just before it lands and the iron goes back where it came from.'],
-  ['Swallow their iron', 'When G lights up beside a ship, face it and press: your maw drinks in up to three shots. Shells and sinking kegs go down too. Press again to spit it all back. Then the throat must cool.'],
+  ['Hide, then strike', 'Go deep, or lie still against sand, rock or wreck until your skin takes its colour. The first blow from hiding lands far harder.'],
+  ['Steer an arm', 'Hold the left button and an arm goes where you look. Swung hard it sweeps decks clean; moved slowly it only pushes.'],
+  ['Seize what you like', 'Ships, beasts, men, guns, boulders on the sea floor, several at once. What you hold follows your gaze, stops shot, and can be thrown.'],
+  ['Break a ship', 'Haul down on her and she rolls over or goes under. Hurl a light one. Tear out a mast with E, or drive two ships together. Be quick: crews hack at your arms.'],
+  ['Take the captain', 'Strike down the man at the wheel, or pluck him from the deck, and his ship drifts until he climbs back aboard.'],
+  ['Light their powder', 'Red kegs go up at a strike, a returned shot or a Rupture, and one sets off the next. Or pluck a keg from the deck and throw it.'],
+  ['Turn their iron', 'Raised arms soak up a volley; raised at the last moment, they send it back. Or seize a shot in flight as its ring turns bright.'],
+  ['Swallow it', 'When G lights up beside a ship, face it and press: your maw takes in up to three shots. Press again to spit them back.'],
   ['Break the line', 'A harpoon rope drags you toward its ship. Swim hard away, hammer E, dodge, or slash the rope with a strike.'],
-  ['Tear the sea open', 'Hold F to gather the Rupture, let go to release it. A part charge is quick; a full one splits hulls, scatters shot and stuns beasts.'],
-  ['Punish the charge', 'A Mosasaurus coils before it rushes. Strike it head on or block its bite perfectly and it floats stunned, ready to be seized.'],
-  ['Heal', 'Rest in the deep, or devour a swimming pirate. You have three hearts. When the last one stops, so do you.'],
+  ['Tear the sea open', 'Hold F to gather the Rupture, let go to release it. A full charge splits hulls, scatters shot and stuns beasts.'],
+  ['Hunt the hunter', 'Strike a Mosasaurus head on as it charges and it floats stunned. Coil your arms round it and swing it into hull or rock.'],
+  ['Heal', 'Rest in the deep, or devour a swimming pirate. You have three hearts, and that of a slain Mosasaurus mends one.'],
 ];
 
 export class Menus {

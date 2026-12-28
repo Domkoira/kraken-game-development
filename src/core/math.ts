@@ -93,6 +93,22 @@ export function closestOnSegment(p: Vector3, a: Vector3, b: Vector3, out: Vector
   return t;
 }
 
+/** Shortest distance between two segments. */
+export function segDistance(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3): number {
+  const d1x = q1.x - p1.x, d1y = q1.y - p1.y, d1z = q1.z - p1.z;
+  const d2x = q2.x - p2.x, d2y = q2.y - p2.y, d2z = q2.z - p2.z;
+  const rx = p1.x - p2.x, ry = p1.y - p2.y, rz = p1.z - p2.z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z, e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+  const c = d1x * rx + d1y * ry + d1z * rz, b = d1x * d2x + d1y * d2y + d1z * d2z;
+  const den = a * e - b * b;
+  let s = den > 1e-6 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+  let t = e > 1e-6 ? (b * s + f) / e : 0;
+  if (t < 0) { t = 0; s = a > 1e-6 ? clamp(-c / a, 0, 1) : 0; }
+  else if (t > 1) { t = 1; s = a > 1e-6 ? clamp((b - c) / a, 0, 1) : 0; }
+  return Math.hypot(rx + d1x * s - d2x * t, ry + d1y * s - d2y * t, rz + d1z * s - d2z * t);
+}
+
 const _x = new Vector3();
 const _y = new Vector3();
 const _z = new Vector3();
@@ -135,6 +151,19 @@ export function raySphere(o: Vector3, dir: Vector3, c: Vector3, r: number): numb
   if (t0 >= 0) return t0;
   const t1 = -b + s;
   return t1 >= 0 ? 0 : -1;
+}
+
+/**
+ * When something at `p` moving at `v` comes nearest to `c`, itself moving at `cv`, both in straight lines.
+ * Returns the seconds until then, or -1 if it is already going away, and writes the smallest distance to `near[0]`.
+ */
+export function closestApproach(p: Vector3, v: Vector3, c: Vector3, cv: Vector3, near: number[]): number {
+  const rx = p.x - c.x, ry = p.y - c.y, rz = p.z - c.z, ux = v.x - cv.x, uy = v.y - cv.y, uz = v.z - cv.z;
+  const u2 = ux * ux + uy * uy + uz * uz;
+  const t = u2 < 1 ? -1 : -(rx * ux + ry * uy + rz * uz) / u2;
+  if (t <= 0) return -1;
+  near[0] = Math.hypot(rx + ux * t, ry + uy * t, rz + uz * t);
+  return t;
 }
 
 /**

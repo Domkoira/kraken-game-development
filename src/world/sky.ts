@@ -41,11 +41,11 @@ export class Sky {
           float s = max(dot(rd, uSunDir), 0.0);
           col += uSunColor * smoothstep(0.99955, 0.9998, s) * 14.0 * uDisc;
           if (uStars > 0.01 && rd.y > 0.02) {
-            vec2 g = vec2(atan(rd.x, rd.z) * 90.0, asin(rd.y) * 110.0);
+            vec2 g = vec2(atan(rd.x, rd.z) * 90.0, asin(min(rd.y, 1.0)) * 110.0);
             vec2 id = floor(g); vec2 f = fract(g) - 0.5;
             float n = h21(id);
             vec2 o = vec2(h21(id + 3.1), h21(id + 7.7)) - 0.5;
-            float st = step(0.93, n) * smoothstep(0.16, 0.0, length(f - o * 0.6));
+            float st = step(0.93, n) * (1.0 - smoothstep(0.0, 0.16, length(f - o * 0.6)));
             col += vec3(0.8, 0.9, 1.0) * st * uStars * smoothstep(0.02, 0.3, rd.y) * (0.6 + 0.4 * sin(uTime * 2.0 + n * 90.0)) * 1.6;
           }
           if (rd.y > 0.004) {
@@ -61,6 +61,10 @@ export class Sky {
             cc += vec3(0.7, 0.78, 1.0) * uLightning * (0.35 + d);
             col = mix(col, cc, m * smoothstep(0.004, 0.13, rd.y) * 0.94);
           }
+          // Below the horizon the dome is only ever seen through the near sea, and what lies behind that is more water.
+          // The changeover hides where the sea is already solid, and well short of where its mesh ends.
+          float eye = max(cameraPosition.y - uCamSurf, 0.6);
+          col = mix(kScatter(rd, -2.0 + rd.y * 24.0), col, smoothstep(-eye / 400.0, -eye / 1200.0, rd.y));
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
